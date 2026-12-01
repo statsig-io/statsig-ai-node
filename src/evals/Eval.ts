@@ -539,9 +539,12 @@ function serializeParameters<Parameters extends EvalParameters>(
     if (typeof value === 'string') {
       serialized[key] = value;
     } else {
-      // For Zod schemas, try to get the default value
-      if (value && typeof value === 'object' && '_def' in value) {
-        // It's a Zod schema - parse to get default value
+      // For parameter schemas (such as Zod), report the default value
+      if (
+        value &&
+        typeof value === 'object' &&
+        typeof (value as { parse?: unknown }).parse === 'function'
+      ) {
         try {
           const parsed = (value as { parse: (val: unknown) => unknown }).parse(
             undefined,

@@ -26,6 +26,7 @@ import { EvalHooks } from '../../evals/EvalHooks';
 import { EvalParameters } from '../../evals/EvalParameters';
 import { ScorerFunctionArgs, ScoreWithMetadata } from '../../evals/EvalScorer';
 import { z } from 'zod';
+import { z as z3 } from 'zod/v3';
 
 describe('Eval', () => {
   const ORIGINAL_API_KEY = process.env.STATSIG_API_KEY;
@@ -1104,6 +1105,31 @@ describe('Eval', () => {
       suffix: '!',
       count: '123',
       config: '{"nested":"value"}',
+    });
+  });
+
+  test('sends Zod 3 parameter defaults in API payload', async () => {
+    const dataset = [{ input: 'world', expected: 'Hi world!' }];
+
+    await Eval('test task', {
+      data: () => dataset,
+      task: (input, hooks) =>
+        `${hooks.parameters.prefix} ${input}${hooks.parameters.suffix}`,
+      scorer: ({ output, expected }) => output === expected,
+      evalRunName: 'run-with-zod3-params',
+      parameters: {
+        prefix: z3.string().default('Hi'),
+        suffix: z3.string().default('!'),
+        count: z3.number().default(123),
+      },
+    });
+
+    const [, req] = fetchMock.mock.calls[0];
+    const body = JSON.parse(req?.body as string);
+    expect(body.parameters).toEqual({
+      prefix: 'Hi',
+      suffix: '!',
+      count: '123',
     });
   });
 

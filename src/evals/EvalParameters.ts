@@ -1,10 +1,19 @@
-import { z } from 'zod';
+/**
+ * A schema for one eval parameter. Any object with a `parse` method works,
+ * such as a Zod 3 or Zod 4 schema with a `.default()`. The eval calls
+ * `parse(undefined)` to get the parameter's value.
+ */
+export interface EvalParameterSchema<Output = unknown> {
+  parse(input: unknown): Output;
+}
 
-export const parametersSchema = z.record(z.string(), z.instanceof(z.ZodType));
+export type EvalParameters = Record<string, EvalParameterSchema>;
 
-export type EvalParameters = z.infer<typeof parametersSchema>;
-
-type InferParameterValue<T> = T extends z.ZodType ? z.infer<T> : never;
+type InferParameterValue<T> = T extends {
+  parse(input: unknown, ...rest: any[]): infer Output;
+}
+  ? Output
+  : never;
 
 export function parseParameters<Parameters extends EvalParameters>(
   parameters: Parameters,
