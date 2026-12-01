@@ -15,7 +15,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: statsig-io/statsig-publish-sdk-action@e2d45e5d45369025b25652b3c4e8ffbee27db4e7
+      - uses: statsig-io/statsig-publish-sdk-action@6b92bb069d0edb7e1f8bc7caa1e57e67409551b0 # v2.0.0
         if: github.event_name == 'pull_request'
         with:
           kong-private-key: ${{ secrets.KONG_GH_APP_PRIVATE_KEY }}
