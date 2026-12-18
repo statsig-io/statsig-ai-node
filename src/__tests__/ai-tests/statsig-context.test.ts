@@ -90,7 +90,7 @@ describe('Statsig Context with Activity ID', () => {
         await chatCompletionMethod(client);
       });
 
-      await validateActivityIDInTraceAndEvent({
+      await validateActivityIDInTrace({
         scrapi,
         expectedActivityID: activityID,
         expectedUserID: 'test-user-456',
@@ -113,7 +113,7 @@ describe('Statsig Context with Activity ID', () => {
         await embeddingMethod(client);
       });
 
-      await validateActivityIDInTraceAndEvent({
+      await validateActivityIDInTrace({
         scrapi,
         expectedActivityID: activityID,
         expectedUserID: 'embedding-user-123',
@@ -147,16 +147,7 @@ describe('Statsig Context with Activity ID', () => {
       expect(attrs['statsig.custom_ids']).toBeDefined();
       const customIDs = JSON.parse(attrs['statsig.custom_ids'].stringValue);
       expect(customIDs[STATSIG_ATTR_ACTIVITY_ID]).toBe(activityID);
-      const events = scrapi.getLoggedEvents('statsig::gen_ai');
-      expect(events.length).toBeGreaterThan(0);
-      const meta = events[0].metadata;
-
-      expect(meta['statsig.activity_id']).toBeUndefined();
-      expect(meta['statsig.user_id']).toBeUndefined();
-
-      expect(events[0].user.customIDs).toMatchObject({
-        [STATSIG_ATTR_ACTIVITY_ID]: activityID,
-      });
+      expect(scrapi.getLoggedEvents('statsig::gen_ai')).toHaveLength(0);
     });
 
     it('should handle multiple operations in separate contexts with same activity ID', async () => {
@@ -202,14 +193,7 @@ describe('Statsig Context with Activity ID', () => {
         expect(customIDs[STATSIG_ATTR_ACTIVITY_ID]).toBe(activityID);
       });
 
-      const events = scrapi.getLoggedEvents('statsig::gen_ai');
-      expect(events.length).toBeGreaterThanOrEqual(2);
-      events.forEach((event: any) => {
-        expect(event.metadata['statsig.user_id']).toBe('multi-op-user');
-        expect(event.user.customIDs).toMatchObject({
-          [STATSIG_ATTR_ACTIVITY_ID]: activityID,
-        });
-      });
+      expect(scrapi.getLoggedEvents('statsig::gen_ai')).toHaveLength(0);
     });
   });
 });
@@ -232,7 +216,7 @@ async function embeddingMethod(client: any): Promise<any> {
   });
 }
 
-async function validateActivityIDInTraceAndEvent({
+async function validateActivityIDInTrace({
   scrapi,
   expectedActivityID,
   expectedUserID,
@@ -260,14 +244,12 @@ async function validateActivityIDInTraceAndEvent({
     JSON.stringify(expectedCustomIDs),
   );
 
-  const events = scrapi.getLoggedEvents('statsig::gen_ai');
-  expect(events.length).toBeGreaterThan(0);
-  const meta = events[0].metadata;
+  expect(attrs['statsig.activity_id']).toBeUndefined();
+  expect(
+    JSON.parse(attrs['statsig.custom_ids'].stringValue)[
+      STATSIG_ATTR_ACTIVITY_ID
+    ],
+  ).toBe(expectedActivityID);
 
-  expect(meta['statsig.user_id']).toBe(expectedUserID);
-  expect(meta['statsig.activity_id']).toBeUndefined();
-
-  expect(events[0].user.customIDs[STATSIG_ATTR_ACTIVITY_ID]).toBe(
-    expectedActivityID,
-  );
+  expect(scrapi.getLoggedEvents('statsig::gen_ai')).toHaveLength(0);
 }

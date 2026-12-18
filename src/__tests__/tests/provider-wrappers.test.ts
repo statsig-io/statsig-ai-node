@@ -330,7 +330,7 @@ describe('provider wrappers', () => {
         client.messages.create({ model: 'claude-test', messages: [] }),
       ).rejects.toThrow('overloaded');
       const [span] = exporter.getFinishedSpans();
-      expectOnlyTheExceptionType(span, undefined, error);
+      expectOnlyTheExceptionType(span, error);
 
       const notAClient = { chat: {} };
       expect(wrapAnthropic(notAClient)).toBe(notAClient);
@@ -539,14 +539,14 @@ describe('provider wrappers', () => {
 
     it('records only the exception type when a stream fails, by default', async () => {
       const { error, span } = await failStream({});
-      expectOnlyTheExceptionType(span, undefined, error);
+      expectOnlyTheExceptionType(span, error);
     });
 
     it('records the exception details when a stream fails with capture_exception_details', async () => {
       const { error, span } = await failStream({
         capture_exception_details: true,
       });
-      expectExceptionDetails(span, undefined, error);
+      expectExceptionDetails(span, error);
     });
 
     it('records Chat Completions tool calls in the OpenTelemetry format and calls the API once', async () => {

@@ -140,8 +140,8 @@ describe('wrapAnthropic', () => {
       expect(unhandled).toEqual([]);
       const spans = exporter.getFinishedSpans();
       expect(spans).toHaveLength(1);
-      expectOnlyTheExceptionType(spans[0], undefined, error as Error);
-      expectNowhere(spans[0], undefined, 'bad model');
+      expectOnlyTheExceptionType(spans[0], error as Error);
+      expectNowhere(spans[0], 'bad model');
     },
   );
 
@@ -156,7 +156,7 @@ describe('wrapAnthropic', () => {
     expect((error as Error).message).toContain('bad model');
     const spans = exporter.getFinishedSpans();
     expect(spans).toHaveLength(1);
-    expectExceptionDetails(spans[0], undefined, error as Error);
+    expectExceptionDetails(spans[0], error as Error);
   });
 
   it('returns the message and the raw response from withResponse()', async () => {

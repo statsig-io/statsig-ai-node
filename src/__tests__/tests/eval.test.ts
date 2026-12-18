@@ -262,7 +262,7 @@ describe('Eval', () => {
         message: 'Task failed',
       });
       // Record spans keep the exception's message and stack trace.
-      expectExceptionDetails(recordSpan!, undefined, error);
+      expectExceptionDetails(recordSpan!, error);
     });
 
     test('keeps the template variables on record and scorer spans', async () => {
@@ -1547,6 +1547,119 @@ describe('Eval', () => {
     });
     expect(body.results[0].scores).toEqual({ correctness: { score: 1 } });
     expect(body.results[1].scores).toEqual({ correctness: { score: 1 } });
+  });
+
+  describe('sendContent', () => {
+    const data = [
+      {
+        input: { question: 'What is my invoice total?' },
+        expected: 'secret expected',
+        category: ['billing'],
+        rowID: 'row-0',
+        notes: 'secret note',
+      },
+      {
+        input: { question: 'Boom' },
+        expected: 'secret expected 2',
+        category: 'billing',
+        rowID: 'row-1',
+        notes: 'secret note',
+      },
+    ];
+    const task = (
+      input: { question: string },
+      { reportTokens }: { reportTokens: (u: any) => void },
+    ) => {
+      if (input.question === 'Boom') {
+        throw new Error('secret error');
+      }
+      reportTokens({ inputTokens: 12, outputTokens: 3 });
+      return 'secret output';
+    };
+    const scorer = () => ({
+      score: 1,
+      metadata: { reasoning: 'secret reasoning' },
+    });
+    const getSentBody = () => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [, req] = fetchMock.mock.calls[0];
+      return req?.body as string;
+    };
+
+    test('sends only scores and IDs when sendContent is false', async () => {
+      const { results } = await Eval('content eval', {
+        data,
+        dataset: 'golden',
+        task,
+        scorer,
+        evalRunName: 'scores only',
+        parameters: { model: z.string().default('gpt-test') },
+        summaryScoresFn: () => ({ passRate: 0.5 }),
+        sendContent: false,
+      });
+
+      const rawBody = getSentBody();
+      expect(rawBody).not.toMatch(/secret|invoice/);
+      expect(JSON.parse(rawBody)).toStrictEqual({
+        name: 'scores only',
+        dataset: 'golden',
+        summaryScores: { passRate: 0.5 },
+        parameters: { model: 'gpt-test' },
+        results: [
+          {
+            input: '',
+            output: '',
+            category: ['billing'],
+            rowID: 'row-0',
+            latencyMs: expect.any(Number),
+            inputTokens: 12,
+            outputTokens: 3,
+            error: false,
+            scores: { Grader: { score: 1 } },
+          },
+          {
+            input: '',
+            output: '',
+            category: 'billing',
+            rowID: 'row-1',
+            error: true,
+            scores: { Grader: { score: 0 } },
+          },
+        ],
+      });
+
+      // The caller still gets everything back.
+      expect(results[0]).toMatchObject({
+        input: { question: 'What is my invoice total?' },
+        expected: 'secret expected',
+        output: 'secret output',
+      });
+    });
+
+    test.each([
+      ['not set', undefined],
+      ['true', true],
+    ])(
+      'sends input, output, expected and scorer metadata when sendContent is %s',
+      async (_label, sendContent) => {
+        await Eval('content eval', {
+          data: [data[0]],
+          task,
+          scorer,
+          sendContent,
+        });
+
+        const [sent] = JSON.parse(getSentBody()).results;
+        expect(sent).toMatchObject({
+          input: JSON.stringify({ question: 'What is my invoice total?' }),
+          expected: 'secret expected',
+          output: 'secret output',
+          scores: {
+            Grader: { score: 1, metadata: { reasoning: 'secret reasoning' } },
+          },
+        });
+      },
+    );
   });
 
   describe('on a Statsig dataset', () => {

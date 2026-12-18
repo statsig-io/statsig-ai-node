@@ -71,6 +71,19 @@ export interface EvalOptions<
   summaryScoresFn?: (
     results: EvalResultRecord<Input, Output, Expected>[],
   ) => Record<string, number>;
+
+  /**
+   * Whether each record's input, output and expected value, and the scorers'
+   * metadata, are sent to Statsig with the scores. Defaults to true.
+   *
+   * Set it to false to keep record text out of the upload, for example when
+   * your spans go through an OpenTelemetry collector that scrubs them. Input
+   * and output are then sent as empty strings, and expected values and scorer
+   * metadata are left out. Scores, categories, row IDs, trace and span IDs,
+   * latency, token counts, the error flag, parameters and summary scores are
+   * still sent. `Eval()` still returns the full results.
+   */
+  sendContent?: boolean;
 }
 
 interface ScoreWithMetadataInternal {
@@ -324,8 +337,15 @@ export async function Eval<
   name: string,
   options: EvalOptions<Input, Output, Expected, Parameters>,
 ): Promise<EvalResult<Input, Output, Expected>> {
-  const { data, task, scorer, parameters, evalRunName, summaryScoresFn } =
-    options;
+  const {
+    data,
+    task,
+    scorer,
+    parameters,
+    evalRunName,
+    summaryScoresFn,
+    sendContent = true,
+  } = options;
   const dataset =
     options.dataset ?? (data instanceof StatsigDataset ? data.name : undefined);
   const apiKey = process.env.STATSIG_API_KEY;
@@ -455,6 +475,7 @@ export async function Eval<
     computedSummaryScores,
     parameters,
     dataset,
+    sendContent,
   );
 
   return {
@@ -516,7 +537,10 @@ function assertDatasetRowIDs<Input, Expected>(
 }
 
 interface EvalResultsPayload {
-  results: EvalResultRecordWithMetadata<string, string, string>[];
+  results: (
+    | EvalResultRecordWithMetadata<string, string, string>
+    | ScoresOnlyRecord
+  )[];
   name?: string;
   dataset?: string;
   summaryScores?: Record<string, number>;
@@ -596,6 +620,45 @@ function serializeRecord<Input, Output, Expected>(
   };
 }
 
+/**
+ * A record without its text, for `sendContent: false`. The API requires input
+ * and output, so they're empty strings. Fields are copied one by one, so other
+ * keys a data record carries aren't sent either.
+ */
+interface ScoresOnlyRecord extends RecordTraceIDs, RecordMeasurements {
+  input: '';
+  output: '';
+  category?: string[] | string;
+  rowID?: string;
+  error?: boolean;
+  scores: Record<string, { score: number }>;
+}
+
+function toScoresOnlyRecord<Input, Output, Expected>(
+  record: EvalResultRecordWithMetadata<Input, Output, Expected> & {
+    rowID?: string;
+  },
+): ScoresOnlyRecord {
+  return {
+    input: '',
+    output: '',
+    category: record.category,
+    rowID: record.rowID,
+    traceID: record.traceID,
+    spanID: record.spanID,
+    latencyMs: record.latencyMs,
+    inputTokens: record.inputTokens,
+    outputTokens: record.outputTokens,
+    error: record.error,
+    scores: Object.fromEntries(
+      Object.entries(record.scores).map(([scorerName, { score }]) => [
+        scorerName,
+        { score },
+      ]),
+    ),
+  };
+}
+
 function serializeScores(
   scores: Record<string, ScoreWithMetadataInternal>,
 ): Record<string, ScoreWithMetadataInternal> {
@@ -641,6 +704,7 @@ async function sendEvalResults<
   computedSummaryScores?: Record<string, number>,
   parameters?: Parameters,
   dataset?: string,
+  sendContent = true,
 ): Promise<void> {
   try {
     // Validate summary if provided
@@ -655,7 +719,9 @@ async function sendEvalResults<
     const serializedParameters = serializeParameters(parameters);
 
     const requestBody: EvalResultsPayload = {
-      results: records.map(serializeRecord),
+      results: records.map((record) =>
+        sendContent ? serializeRecord(record) : toScoresOnlyRecord(record),
+      ),
       ...(evalRunName !== undefined && { name: evalRunName }),
       ...(dataset !== undefined && { dataset }),
       ...(computedSummaryScores !== undefined && {

@@ -58,11 +58,9 @@ type WrapCallInput = (NamedInput | ToolInput) & {
   activityID?: string;
   /**
    * Whether the span records the message and stack trace of an exception the
-   * wrapped function throws or rejects with: as the status message, in the
-   * span's `exception` event, and as `exception.message` and
-   * `span.status_message` on its `statsig::gen_ai` event. Exception messages
-   * can hold end-user input or identifiers, so by default the span records
-   * only `exception.type`.
+   * wrapped function throws or rejects with: as the status message and in the
+   * span's `exception` event. Exception messages can hold end-user input or
+   * identifiers, so by default the span records only `exception.type`.
    */
   captureExceptionDetails?: boolean;
 };
@@ -100,8 +98,6 @@ export function wrap<TFun extends (...args: any[]) => any>(
     const result = tracer.startActiveSpan(opName, {}, ctx, (span) => {
       const telemetry = new SpanTelemetry(
         span,
-        opName,
-        undefined,
         undefined,
         input.captureExceptionDetails === true,
       );

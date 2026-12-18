@@ -15,7 +15,6 @@ import {
   expectExceptionDetails,
   expectNowhere,
   expectOnlyTheExceptionType,
-  Metadata,
 } from '../shared/exception-assertions';
 
 describe('SpanTelemetry exceptions', () => {
@@ -46,30 +45,19 @@ describe('SpanTelemetry exceptions', () => {
   function telemetry(captureExceptionDetails?: boolean): SpanTelemetry {
     const span = provider.getTracer('test').startSpan('chat gpt-test');
     return captureExceptionDetails === undefined
-      ? new SpanTelemetry(span, 'chat gpt-test')
-      : new SpanTelemetry(
-          span,
-          'chat gpt-test',
-          undefined,
-          undefined,
-          captureExceptionDetails,
-        );
+      ? new SpanTelemetry(span)
+      : new SpanTelemetry(span, undefined, captureExceptionDetails);
   }
 
-  // Ends the span and returns it with its statsig::gen_ai event metadata.
-  function finish(t: SpanTelemetry): {
-    span: ReadableSpan;
-    metadata: Metadata;
-  } {
+  // Ends the span and returns it. The span is the only record: nothing is
+  // logged through the Statsig SDK.
+  function finish(t: SpanTelemetry): { span: ReadableSpan } {
     t.end();
     const spans = exporter.getFinishedSpans();
     expect(spans).toHaveLength(1);
-    expect(logEvent).toHaveBeenCalledTimes(1);
-    const [, eventName, , metadata] = logEvent.mock.calls[0];
-    expect(eventName).toBe('statsig::gen_ai');
+    expect(logEvent).not.toHaveBeenCalled();
     exporter.reset();
-    logEvent.mockClear();
-    return { span: spans[0], metadata };
+    return { span: spans[0] };
   }
 
   it('records only the exception type by default', () => {
@@ -78,8 +66,8 @@ describe('SpanTelemetry exceptions', () => {
 
     t.fail(error);
 
-    const { span, metadata } = finish(t);
-    expectOnlyTheExceptionType(span, metadata, error);
+    const { span } = finish(t);
+    expectOnlyTheExceptionType(span, error);
   });
 
   it('records only the exception type when captureExceptionDetails is false', () => {
@@ -88,8 +76,8 @@ describe('SpanTelemetry exceptions', () => {
 
     t.fail(error);
 
-    const { span, metadata } = finish(t);
-    expectOnlyTheExceptionType(span, metadata, error);
+    const { span } = finish(t);
+    expectOnlyTheExceptionType(span, error);
   });
 
   it('records the message and stack trace with captureExceptionDetails', () => {
@@ -98,8 +86,8 @@ describe('SpanTelemetry exceptions', () => {
 
     t.fail(error);
 
-    const { span, metadata } = finish(t);
-    expectExceptionDetails(span, metadata, error);
+    const { span } = finish(t);
+    expectExceptionDetails(span, error);
   });
 
   it('records only the type from recordException without fail, by default', () => {
@@ -108,13 +96,11 @@ describe('SpanTelemetry exceptions', () => {
 
     t.recordException(error);
 
-    const { span, metadata } = finish(t);
+    const { span } = finish(t);
     expect(exceptionEvent(span)?.attributes).toEqual({
       'exception.type': 'Error',
     });
-    expect(metadata['exception.type']).toBe('Error');
-    expect(metadata).not.toHaveProperty('exception.message');
-    expectNowhere(span, metadata, error.message);
+    expectNowhere(span, error.message);
   });
 
   it('names the type the way span.recordException does', () => {
@@ -137,8 +123,6 @@ describe('SpanTelemetry exceptions', () => {
       expect(
         exceptionEvent(typeOnly.span)?.attributes?.['exception.type'],
       ).toBe(exceptionEvent(details.span)?.attributes?.['exception.type']);
-      expect(typeOnly.metadata['exception.type']).toBe(error.name);
-      expect(details.metadata['exception.type']).toBe(error.name);
     }
   });
 
@@ -147,13 +131,12 @@ describe('SpanTelemetry exceptions', () => {
 
     t.fail('card 4111 declined');
 
-    const { span, metadata } = finish(t);
+    const { span } = finish(t);
     expect(span.status).toEqual({ code: SpanStatusCode.ERROR });
     expect(exceptionEvent(span)?.attributes).toEqual({
       'exception.type': 'String',
     });
-    expect(metadata['exception.type']).toBe('String');
-    expectNowhere(span, metadata, 'card 4111 declined');
+    expectNowhere(span, 'card 4111 declined');
   });
 
   it('records a thrown string with captureExceptionDetails', () => {
@@ -161,7 +144,7 @@ describe('SpanTelemetry exceptions', () => {
 
     t.fail('card 4111 declined');
 
-    const { span, metadata } = finish(t);
+    const { span } = finish(t);
     expect(span.status).toEqual({
       code: SpanStatusCode.ERROR,
       message: 'card 4111 declined',
@@ -169,8 +152,6 @@ describe('SpanTelemetry exceptions', () => {
     expect(exceptionEvent(span)?.attributes).toEqual({
       'exception.message': 'card 4111 declined',
     });
-    expect(metadata['exception.message']).toBe('card 4111 declined');
-    expect(metadata['span.status_message']).toBe('card 4111 declined');
   });
 
   it('marks the span failed for fail(null) without an exception event, by default', () => {
@@ -178,12 +159,9 @@ describe('SpanTelemetry exceptions', () => {
 
     t.fail(null);
 
-    const { span, metadata } = finish(t);
+    const { span } = finish(t);
     expect(span.status).toEqual({ code: SpanStatusCode.ERROR });
     expect(exceptionEvent(span)).toBeUndefined();
-    expect(metadata['span.status_code']).toBe('ERROR');
-    expect(metadata).not.toHaveProperty('exception.type');
-    expect(metadata).not.toHaveProperty('span.status_message');
   });
 
   describe('model call spans', () => {
@@ -219,11 +197,11 @@ describe('SpanTelemetry exceptions', () => {
 
       t.fail(error);
 
-      const { span, metadata } = finish(t);
+      const { span } = finish(t);
       if (recordsDetails) {
-        expectExceptionDetails(span, metadata, error);
+        expectExceptionDetails(span, error);
       } else {
-        expectOnlyTheExceptionType(span, metadata, error);
+        expectOnlyTheExceptionType(span, error);
       }
     });
   });

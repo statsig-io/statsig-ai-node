@@ -233,7 +233,7 @@ describe('OpenAI Wrapper with Statsig Tracing', () => {
       }
     }
 
-    await validateTraceAndEvent({
+    await validateTrace({
       scrapi,
       opName,
       args,
@@ -243,7 +243,7 @@ describe('OpenAI Wrapper with Statsig Tracing', () => {
   });
 });
 
-async function validateTraceAndEvent({
+async function validateTrace({
   scrapi,
   opName,
   args,
@@ -266,63 +266,44 @@ async function validateTraceAndEvent({
   const span = validateOtelClientSpanBasics(traceRequests, spanName);
   const attrs = getSpanAttributesMap(span);
 
-  const events = scrapi.getLoggedEvents('statsig::gen_ai');
-  expect(events.length).toBeGreaterThan(0);
-  const meta = events[0].metadata;
-  const user = events[0].user;
-
-  // validate service, env, and version
-  expectUserToIncludeResources(user);
+  // The span attributes reach Statsig only through the OTLP export.
+  expect(scrapi.getLoggedEvents('statsig::gen_ai')).toHaveLength(0);
 
   // -- Base/Request
-  expect(meta['gen_ai.provider.name']).toBe('openai');
   expect(attrs['gen_ai.provider.name'].stringValue).toBe('openai');
-  expect(meta['gen_ai.request.model']).toBe(args.model);
   expect(attrs['gen_ai.request.model'].stringValue).toBe(args.model);
-  expect(meta['gen_ai.operation.name']).toBe(otelSemanticName);
   expect(attrs['gen_ai.operation.name'].stringValue).toBe(otelSemanticName);
-  expect(meta['gen_ai.operation.source_name']).toBe(opName);
   expect(attrs['gen_ai.operation.source_name'].stringValue).toBe(opName);
 
   // -- Response
   if (OPERATION_REQUIRED_ATTRIBUTES_MAP[opName].id) {
-    expect(meta['gen_ai.response.id']).toBeDefined();
     expect(attrs['gen_ai.response.id'].stringValue).toBeDefined();
   }
   if (OPERATION_REQUIRED_ATTRIBUTES_MAP[opName].finish_reasons) {
-    expect(meta['gen_ai.response.finish_reasons']).toBeDefined();
     expect(attrs['gen_ai.response.finish_reasons'].stringValue).toBeDefined();
   }
-  expect(meta['gen_ai.response.model']).toBeDefined();
   expect(attrs['gen_ai.response.model'].stringValue).toBeDefined();
 
   // -- Usage
-  expect(meta['gen_ai.usage.input_tokens']).toBeDefined();
   expect(attrs['gen_ai.usage.input_tokens'].intValue).toBeGreaterThan(0);
-  expect(meta['statsig.gen_ai.usage.total_tokens']).toBeDefined();
   expect(attrs['statsig.gen_ai.usage.total_tokens'].intValue).toBeGreaterThan(
     0,
   );
   if (OPERATION_REQUIRED_ATTRIBUTES_MAP[opName].output_tokens) {
-    expect(meta['gen_ai.usage.output_tokens']).toBeDefined();
     expect(attrs['gen_ai.usage.output_tokens'].intValue).toBeGreaterThan(0);
   }
 
   // -- Streaming
   if (args.stream) {
     expect(attrs['gen_ai.request.stream'].boolValue).toBe(true);
-    expect(meta['gen_ai.request.stream']).toBe('true');
   }
 
   if (options.capture_output_messages) {
-    expect(meta['gen_ai.output.messages']).toBeDefined();
     expect(attrs['gen_ai.output.messages']).toBeDefined();
   }
 
   if (options.capture_input_messages) {
-    expect(meta['gen_ai.input.messages']).toBeDefined();
     expect(attrs['gen_ai.input.messages']).toBeDefined();
-    expect(meta['gen_ai.input.messages_len']).toBeDefined();
     expect(attrs['gen_ai.input.messages_len'].intValue).toBe(
       JSON.stringify(toOpenAIRequestMessages(args).input).length,
     );
@@ -330,11 +311,9 @@ async function validateTraceAndEvent({
 
   // -- Embedding
   if (args.model === OPENAI_TEST_EMBEDDING_MODEL) {
-    expect(meta['gen_ai.embeddings.dimension.count']).toBeDefined();
     expect(attrs['gen_ai.embeddings.dimension.count'].intValue).toBe(
       args.dimensions,
     );
-    expect(meta['gen_ai.request.encoding_formats']).toBeDefined();
     expect(attrs['gen_ai.request.encoding_formats'].stringValue).toBe(
       JSON.stringify([args.encoding_format]),
     );
@@ -343,14 +322,6 @@ async function validateTraceAndEvent({
   const msElapsed =
     attrs['statsig.gen_ai.server.time_to_first_token_ms'].intValue;
   expect(Math.abs(msElapsed - expectedDuration)).toBeLessThan(200);
-
-  // -- Span/event consistency
-  expect(meta['span.name']).toBe(spanName);
-  expect(meta['span.trace_id']).toBeDefined();
-  expect(meta['span.span_id']).toBeDefined();
-  expect(meta['span.status_code']).toBeDefined();
-  expect(meta.duration).toBeDefined();
-  expect(parseInt(meta.duration)).toBeGreaterThan(0);
 }
 
 describe('Reasoning Tokens Capture with gpt-5-nano', () => {
@@ -459,21 +430,7 @@ describe('Reasoning Tokens Capture with gpt-5-nano', () => {
       attrs['statsig.gen_ai.usage.output_reasoning_tokens'].intValue,
     ).toBeGreaterThan(0);
 
-    const events = scrapi.getLoggedEvents('statsig::gen_ai');
-    expect(events.length).toBeGreaterThan(0);
-    const meta = events[0].metadata;
-    const user = events[0].user;
-
-    expect(meta['gen_ai.provider.name']).toBe('openai');
-    expect(meta['gen_ai.request.model']).toBe(OPENAI_TEST_REASONING_MODEL);
-    expect(meta['gen_ai.usage.input_tokens']).toBeDefined();
-    expect(meta['gen_ai.usage.output_tokens']).toBeDefined();
-
-    expect(meta['statsig.gen_ai.usage.output_reasoning_tokens']).toBeDefined();
-    expect(
-      parseInt(meta['statsig.gen_ai.usage.output_reasoning_tokens']),
-    ).toBeGreaterThan(0);
-    expectUserToIncludeResources(user);
+    expect(scrapi.getLoggedEvents('statsig::gen_ai')).toHaveLength(0);
 
     const msElapsed =
       attrs['statsig.gen_ai.server.time_to_first_token_ms'].intValue;
@@ -537,35 +494,10 @@ describe('Reasoning Tokens Capture with gpt-5-nano', () => {
       attrs['statsig.gen_ai.usage.output_reasoning_tokens'].intValue,
     ).toBeGreaterThan(0);
 
-    const events = scrapi.getLoggedEvents('statsig::gen_ai');
-    expect(events.length).toBeGreaterThan(0);
-    const meta = events[0].metadata;
-    const user = events[0].user;
-
-    expect(meta['gen_ai.provider.name']).toBe('openai');
-    expect(meta['gen_ai.request.model']).toBe(OPENAI_TEST_REASONING_MODEL);
-    expect(meta['gen_ai.request.stream']).toBe('true');
-    expect(meta['gen_ai.usage.input_tokens']).toBeDefined();
-    expect(meta['gen_ai.usage.output_tokens']).toBeDefined();
-
-    expect(meta['statsig.gen_ai.usage.output_reasoning_tokens']).toBeDefined();
-    expect(
-      parseInt(meta['statsig.gen_ai.usage.output_reasoning_tokens']),
-    ).toBeGreaterThan(0);
-    expectUserToIncludeResources(user);
+    expect(scrapi.getLoggedEvents('statsig::gen_ai')).toHaveLength(0);
 
     const msElapsed =
       attrs['statsig.gen_ai.server.time_to_first_token_ms'].intValue;
     expect(Math.abs(msElapsed - expectedDuration)).toBeLessThan(200);
   }, 7000);
 });
-
-function expectUserToIncludeResources(user: any) {
-  expect(user).toBeDefined();
-  expect(user.userID).toBe('statsig-ai-openai-wrapper');
-  expect(user.customIDs).toMatchObject({
-    service: TEST_SERVICE_NAME,
-    version: TEST_VERSION,
-    environment: TEST_ENVIRONMENT,
-  });
-}

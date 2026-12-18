@@ -42,6 +42,8 @@ const gemini = wrapGemini(new GoogleGenAI({})); // models.generateContent / gene
 
 Messages are only recorded when you opt in with `captureOptions` (for example `{ captureOptions: { capture_all: true } }`). All wrappers record `gen_ai.input.messages`, `gen_ai.output.messages` and `gen_ai.system_instructions` in the [OpenTelemetry GenAI message format](https://opentelemetry.io/docs/specs/semconv/gen-ai/gen-ai-spans/) (`role` + `parts` such as `text`, `tool_call` and `tool_call_response`).
 
+Wrapped model calls and `wrap` spans reach Statsig only as OpenTelemetry spans, through the exporter `initializeTracing` sets up or the `globalTraceProvider` you pass it. If you send spans through your own OpenTelemetry collector (with `exporterOptions.dsn` or your own provider), the collector can remove or mask message content before Statsig receives it. Earlier versions also logged a `statsig::gen_ai` event through the Statsig SDK for every span, with the span's attributes. That event is no longer logged.
+
 ### Failed calls
 
 When a wrapped model call fails, or a function wrapped with `wrap` or `startWorkflow` throws, its span is marked `ERROR` and gets an `exception` event. Exception messages can quote the request or hold what your users typed, so by default the span records only the exception's type (`exception.type`): no status message, `exception.message` or `exception.stacktrace`. To record the message and stack trace too, set `capture_exception_details: true` in `captureOptions` for model calls (`capture_all` includes it), and pass `captureExceptionDetails: true` to `wrap` or `startWorkflow` for workflow and tool spans. `Eval()` record and scorer spans always record them, since they run on dataset inputs.
@@ -185,6 +187,35 @@ await Eval('support_bot_quality', {
 ```
 
 The run page shows a Latency column, and a Tokens column when the task reported tokens. Neither is graded. `Eval()` also returns them on each result. A record whose task throws sends neither, and a record whose task never calls `reportTokens` sends no tokens. `reportTokens` ignores a call whose counts aren't finite numbers of at least 0, and logs a warning.
+
+## Sending only scores
+
+`Eval()` sends each record's input, output and expected value with its scores, plus the metadata your scorers return, so the run page can show them. Pass `sendContent: false` to send only scores and IDs. Input and output are then sent as empty strings, and expected values and scorer metadata are left out. `Eval()` still returns the full results.
+
+```ts
+await Eval('support_bot_quality', {
+  data: statsigDataset('support_questions', (row) => ({
+    input: row.columns.question,
+    expected: row.columns.answer,
+  })),
+  task: (input) => answer(input),
+  scorer: { Correct: ({ output, expected }) => output === expected },
+  sendContent: false,
+});
+```
+
+Scores, categories, row IDs, trace and span IDs, latency, token counts, the error flag, the run name, parameters and summary scores are still sent. The run page still shows scores, category groups and latency, and two runs sent this way on the same dataset still compare row by row. A run sent without content doesn't line up with one sent with content, because rows are matched on their input and expected value. With tracing initialized, record and scorer spans still go through your OpenTelemetry pipeline, where your collector can scrub them.
+
+## Logging grades from your code
+
+`logEvalGrade(user, promptVersion, score, graderName, data)` logs a grade as a `statsig::eval_result` event through the Statsig SDK, not as a span, so an OpenTelemetry collector doesn't see it. It sends `data.reasoning` and every `data.metadata` entry exactly as you pass them. Leave out text you don't want stored in Statsig, such as a judge's reasoning that quotes the user's message.
+
+```ts
+ai.logEvalGrade(user, version, 0.8, 'helpfulness', {
+  sessionId,
+  metadata: { judge_model: 'gpt-5-mini' },
+});
+```
 
 ## Community
 

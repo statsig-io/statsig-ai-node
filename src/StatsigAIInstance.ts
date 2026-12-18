@@ -146,6 +146,12 @@ export class StatsigAIInstance<T extends StatsigSelector = STD> {
     );
   }
 
+  /**
+   * Logs a grade for a prompt version as a `statsig::eval_result` event
+   * through the Statsig SDK. It isn't a span, so an OpenTelemetry collector
+   * doesn't see it. `evalData.reasoning` and every `evalData.metadata` entry
+   * are sent exactly as given: leave out text you don't want stored in Statsig.
+   */
   logEvalGrade(
     user: T['user'],
     promptVersion: PromptVersion,

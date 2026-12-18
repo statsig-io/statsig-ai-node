@@ -18,11 +18,6 @@ import {
   getPromptSpanAttrsFromContext,
   recordInputCapture,
 } from '../otel/prompt-context';
-import {
-  createResourceAttributes,
-  StatsigResourceAttributes,
-} from '../otel/resources';
-import { OtelSingleton } from '../otel/singleton';
 import { getStatsigSpanAttrsFromContext } from '../otel/statsig-context';
 import { GenAICaptureOptions } from './openai-configs';
 import { SpanTelemetry, TelemetryStream } from './span-telemetry';
@@ -87,18 +82,9 @@ export function startGenAISpan(
     ctx,
   );
 
-  let resources: StatsigResourceAttributes;
-  if (OtelSingleton.isInitialized()) {
-    resources = OtelSingleton.getInstance().getResources();
-  } else {
-    resources = createResourceAttributes();
-  }
-
   const telemetry = new SpanTelemetry(
     span,
-    spanName,
     maxJSONChars,
-    resources,
     Boolean(
       captureOptions.capture_all || captureOptions.capture_exception_details,
     ),

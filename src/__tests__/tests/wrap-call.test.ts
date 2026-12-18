@@ -29,7 +29,6 @@ import { startWorkflow, wrap } from '../../wrappers/wrap-call';
 import {
   expectExceptionDetails,
   expectOnlyTheExceptionType,
-  Metadata,
 } from '../shared/exception-assertions';
 import { MockScrapi } from '../shared/MockScrapi';
 import { getDCSFilePath } from '../shared/utils';
@@ -140,17 +139,6 @@ describe('wrap-call', () => {
     expect(attributes[STATSIG_ATTR_CUSTOM_IDS]).toBe(
       JSON.stringify({ team: 'infra' }),
     );
-
-    await StatsigAI.shared().flushEvents();
-    const genAIEvents = scrapi.getLoggedEvents('statsig::gen_ai');
-    expect(genAIEvents.length).toBeGreaterThanOrEqual(1);
-
-    const event = genAIEvents[0];
-    expect(event.eventName).toBe('statsig::gen_ai');
-    expect(event.value).toBe('execute_tool');
-    expect(event.metadata['statsig.gen_ai.tool.name']).toBe('search');
-    expect(event.metadata['gen_ai.tool.type']).toBe('retrieval');
-    expect(event.metadata['custom.attr']).toBe('provided');
   });
 
   it('marks spans as errors when wrapped async functions reject', async () => {
@@ -185,17 +173,7 @@ describe('wrap-call', () => {
       (event) => event.name === 'exception',
     );
     expect(exceptionEvent).toBeDefined();
-
-    await StatsigAI.shared().flushEvents();
-    const genAIEvents = scrapi.getLoggedEvents('statsig::gen_ai');
-    expect(genAIEvents.length).toBeGreaterThanOrEqual(1);
-
-    const event = genAIEvents[0];
-    expect(event.eventName).toBe('statsig::gen_ai');
-    expect(event.value).toBe('invoke_workflow');
-    expect(event.metadata['statsig.gen_ai.workflow.name']).toBe('embedding');
-    expect(event.metadata['span.status_code']).toBe('ERROR');
-    expectOnlyTheExceptionType(span, event.metadata, error);
+    expectOnlyTheExceptionType(span, error);
   });
 
   describe('exception details', () => {
@@ -203,19 +181,14 @@ describe('wrap-call', () => {
       return new Error('no account for jane@example.com');
     }
 
-    // The one finished span and its statsig::gen_ai event metadata.
+    // The one finished span.
     async function finished(): Promise<{
       span: ReturnType<InMemorySpanExporter['getFinishedSpans']>[number];
-      metadata: Metadata;
     }> {
       await provider.forceFlush();
       const spans = exporter.getFinishedSpans();
       expect(spans).toHaveLength(1);
-      await StatsigAI.shared().flushEvents();
-      const events = scrapi.getLoggedEvents('statsig::gen_ai');
-      expect(events).toHaveLength(1);
-      expect(events[0].value).toBe(spans[0].name);
-      return { span: spans[0], metadata: events[0].metadata };
+      return { span: spans[0] };
     }
 
     it.each([undefined, false])(
@@ -231,8 +204,8 @@ describe('wrap-call', () => {
 
         await expect(wrapped()).rejects.toBe(error);
 
-        const { span, metadata } = await finished();
-        expectOnlyTheExceptionType(span, metadata, error);
+        const { span } = await finished();
+        expectOnlyTheExceptionType(span, error);
       },
     );
 
@@ -244,9 +217,9 @@ describe('wrap-call', () => {
 
       expect(() => wrapped()).toThrow(error);
 
-      const { span, metadata } = await finished();
+      const { span } = await finished();
       expect(span.name).toBe('execute_tool');
-      expectOnlyTheExceptionType(span, metadata, error);
+      expectOnlyTheExceptionType(span, error);
     });
 
     it('records only the exception type when a startWorkflow body throws, by default', async () => {
@@ -258,8 +231,8 @@ describe('wrap-call', () => {
         }),
       ).toThrow(error);
 
-      const { span, metadata } = await finished();
-      expectOnlyTheExceptionType(span, metadata, error);
+      const { span } = await finished();
+      expectOnlyTheExceptionType(span, error);
     });
 
     it('records the message and stack trace when a workflow rejects, with captureExceptionDetails', async () => {
@@ -273,8 +246,8 @@ describe('wrap-call', () => {
 
       await expect(wrapped()).rejects.toBe(error);
 
-      const { span, metadata } = await finished();
-      expectExceptionDetails(span, metadata, error);
+      const { span } = await finished();
+      expectExceptionDetails(span, error);
     });
 
     it('records the message and stack trace when a tool throws, with captureExceptionDetails', async () => {
@@ -288,8 +261,8 @@ describe('wrap-call', () => {
 
       expect(() => wrapped()).toThrow(error);
 
-      const { span, metadata } = await finished();
-      expectExceptionDetails(span, metadata, error);
+      const { span } = await finished();
+      expectExceptionDetails(span, error);
     });
 
     it('records the message and stack trace when a startWorkflow body rejects, with captureExceptionDetails', async () => {
@@ -304,8 +277,8 @@ describe('wrap-call', () => {
         ),
       ).rejects.toBe(error);
 
-      const { span, metadata } = await finished();
-      expectExceptionDetails(span, metadata, error);
+      const { span } = await finished();
+      expectExceptionDetails(span, error);
     });
   });
 
@@ -335,18 +308,6 @@ describe('wrap-call', () => {
     expect(attributes[STATSIG_ATTR_GEN_AI_SPAN_TYPE]).toBe(
       StatsigGenAISpanType.workflow,
     );
-
-    await StatsigAI.shared().flushEvents();
-    const genAIEvents = scrapi.getLoggedEvents('statsig::gen_ai');
-    expect(genAIEvents.length).toBeGreaterThanOrEqual(1);
-
-    const event = genAIEvents[0];
-    expect(event.eventName).toBe('statsig::gen_ai');
-    expect(event.value).toBe('invoke_workflow');
-    expect(event.metadata['statsig.gen_ai.workflow.name']).toBe(
-      'outer-workflow',
-    );
-    expect(event.metadata['env.stage']).toBe('staging');
   });
 
   it('marks only LLM calls made outside a workflow as the LLM root', async () => {
@@ -444,14 +405,6 @@ describe('wrap-call', () => {
     expect(
       tool.attributes['statsig.llm.prompt_template_variables'],
     ).toBeUndefined();
-
-    await StatsigAI.shared().flushEvents();
-    const workflowEvent = scrapi
-      .getLoggedEvents('statsig::gen_ai')
-      .find((e) => e.value === 'invoke_workflow');
-    expect(
-      workflowEvent?.metadata['statsig.llm.prompt_template_variables'],
-    ).toBe(JSON.stringify({ input: 'Hi' }));
   });
 
   it.each([
@@ -482,17 +435,6 @@ describe('wrap-call', () => {
       expect(
         workflow.attributes['statsig.llm.prompt_template_variables'],
       ).toBeUndefined();
-
-      await StatsigAI.shared().flushEvents();
-      const workflowEvent = scrapi
-        .getLoggedEvents('statsig::gen_ai')
-        .find((e) => e.value === 'invoke_workflow');
-      expect(workflowEvent?.metadata['statsig.llm.prompt_version_id']).toBe(
-        'version-3',
-      );
-      expect(
-        workflowEvent?.metadata['statsig.llm.prompt_template_variables'],
-      ).toBeUndefined();
     },
   );
 
@@ -519,6 +461,56 @@ describe('wrap-call', () => {
     expect(workflow.attributes['statsig.llm.prompt_template_variables']).toBe(
       JSON.stringify({ input: 'Hi' }),
     );
+  });
+
+  it('sends span attributes only through the span exporter, not as statsig::gen_ai events', async () => {
+    const client = makeOpenAIClient({ capture_all: true });
+
+    await wrap(
+      {
+        type: 'workflow',
+        name: 'agent-turn',
+        attributes: { 'custom.attr': 'provided' },
+      },
+      async () => {
+        wrap({ type: 'tool', name: 'lookup' }, () => 'ok')();
+        await client.responses.create({ model: 'gpt-test' });
+        await wrap({ type: 'tool', name: 'fails' }, async () => {
+          throw new Error('bad news');
+        })().catch(() => undefined);
+      },
+    )();
+
+    await provider.forceFlush();
+    expect(
+      exporter
+        .getFinishedSpans()
+        .map((span) => span.name)
+        .sort(),
+    ).toStrictEqual([
+      'execute_tool',
+      'execute_tool',
+      'generate_content gpt-test',
+      'invoke_workflow',
+    ]);
+
+    await StatsigAI.shared().flushEvents();
+    expect(scrapi.getLoggedEvents('statsig::gen_ai')).toStrictEqual([]);
+  });
+
+  it('does not warn about a missing shared StatsigAI instance when a span ends', async () => {
+    await StatsigAI.shared().shutdown();
+    StatsigAI.removeSharedInstance();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      wrap({ type: 'tool', name: 'lookup' }, () => 'ok')();
+      await makeOpenAIClient({}).responses.create({ model: 'gpt-test' });
+
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   function makeOpenAIClient(captureOptions: GenAICaptureOptions) {
@@ -576,14 +568,6 @@ describe('wrap-call', () => {
         'generate_content gpt-test': JSON.stringify({ input: 'Hi' }),
         invoke_workflow: JSON.stringify({ input: 'Hi' }),
       });
-
-      await StatsigAI.shared().flushEvents();
-      const workflowEvent = scrapi
-        .getLoggedEvents('statsig::gen_ai')
-        .find((e) => e.value === 'invoke_workflow');
-      expect(
-        workflowEvent?.metadata['statsig.llm.prompt_template_variables'],
-      ).toBe(JSON.stringify({ input: 'Hi' }));
     },
   );
 
@@ -626,17 +610,6 @@ describe('wrap-call', () => {
       'generate_content gpt-test': JSON.stringify({ input: 'Hi' }),
       invoke_workflow: undefined,
     });
-
-    await StatsigAI.shared().flushEvents();
-    const workflowEvent = scrapi
-      .getLoggedEvents('statsig::gen_ai')
-      .find((e) => e.value === 'invoke_workflow');
-    expect(workflowEvent?.metadata['statsig.llm.prompt_version_id']).toBe(
-      'version-3',
-    );
-    expect(
-      workflowEvent?.metadata['statsig.llm.prompt_template_variables'],
-    ).toBeUndefined();
   });
 
   it('follows input capture in the workflows around a model call, not beside it', async () => {
