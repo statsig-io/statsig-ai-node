@@ -3,6 +3,7 @@ import { SpanStatusCode } from '@opentelemetry/api';
 import {
   BasicTracerProvider,
   InMemorySpanExporter,
+  ReadableSpan,
   SimpleSpanProcessor,
 } from '@opentelemetry/sdk-trace-base';
 
@@ -56,6 +57,15 @@ describe('wrapAnthropic', () => {
     );
   }
 
+  // The wrapper reads its own copy of the body, so with asResponse() the span
+  // can end after the caller's promise resolves.
+  async function waitForSpans(): Promise<ReadableSpan[]> {
+    for (let i = 0; i < 50 && exporter.getFinishedSpans().length === 0; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return exporter.getFinishedSpans();
+  }
+
   function errorResponse(): Response {
     return new Response(
       JSON.stringify({
@@ -63,6 +73,37 @@ describe('wrapAnthropic', () => {
         error: { type: 'invalid_request_error', message: 'bad model' },
       }),
       { status: 400, headers: { 'content-type': 'application/json' } },
+    );
+  }
+
+  const message = {
+    id: 'msg_1',
+    type: 'message',
+    role: 'assistant',
+    model: 'claude-test',
+    content: [{ type: 'text', text: 'Hello.' }],
+    stop_reason: 'end_turn',
+    stop_sequence: null,
+    usage: { input_tokens: 3, output_tokens: 2 },
+  };
+
+  function messageResponse(): Response {
+    return new Response(JSON.stringify(message), {
+      status: 200,
+      headers: { 'content-type': 'application/json', 'request-id': 'r1' },
+    });
+  }
+
+  function sseResponse(): Response {
+    const events = [
+      { type: 'message_start', message: { ...message, content: [] } },
+      { type: 'message_stop' },
+    ];
+    return new Response(
+      events
+        .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
+        .join(''),
+      { status: 200, headers: { 'content-type': 'text/event-stream' } },
     );
   }
 
@@ -94,23 +135,7 @@ describe('wrapAnthropic', () => {
   );
 
   it('returns the message and the raw response from withResponse()', async () => {
-    const message = {
-      id: 'msg_1',
-      type: 'message',
-      role: 'assistant',
-      model: 'claude-test',
-      content: [{ type: 'text', text: 'Hello.' }],
-      stop_reason: 'end_turn',
-      stop_sequence: null,
-      usage: { input_tokens: 3, output_tokens: 2 },
-    };
-    const client = makeClient(
-      () =>
-        new Response(JSON.stringify(message), {
-          status: 200,
-          headers: { 'content-type': 'application/json', 'request-id': 'r1' },
-        }),
-    );
+    const client = makeClient(messageResponse);
 
     const { data, response, request_id } = await client.messages
       .create(params)
@@ -122,5 +147,30 @@ describe('wrapAnthropic', () => {
     const [span] = exporter.getFinishedSpans();
     expect(span.status.code).toBe(SpanStatusCode.OK);
     expect(span.attributes['gen_ai.response.id']).toBe('msg_1');
+  });
+
+  it('gives an asResponse() caller an unread body and still records the message', async () => {
+    const client = makeClient(messageResponse);
+
+    const response = await client.messages.create(params).asResponse();
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(message);
+    const [span] = await waitForSpans();
+    expect(span.status.code).toBe(SpanStatusCode.OK);
+    expect(span.attributes['gen_ai.response.id']).toBe('msg_1');
+  });
+
+  it('gives an asResponse() caller the unread stream and ends the span', async () => {
+    const client = makeClient(sseResponse);
+
+    const response = await client.messages
+      .create({ ...params, stream: true })
+      .asResponse();
+
+    expect(await response.text()).toContain('event: message_start');
+    const spans = await waitForSpans();
+    expect(spans).toHaveLength(1);
+    expect(spans[0].status.code).toBe(SpanStatusCode.OK);
   });
 });

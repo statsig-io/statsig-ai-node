@@ -104,9 +104,15 @@ type GenAICallHandlers<Result> = {
   onStream?: (items: unknown[]) => Record<string, AttributeValue | undefined>;
 };
 
+type ResponseHelpers = {
+  withResponse?: (...args: unknown[]) => Promise<unknown>;
+  asResponse?: (...args: unknown[]) => Promise<unknown>;
+};
+
 // Runs a provider call inside its span. A streamed result is returned as a
 // stream that ends the span once the caller has consumed it. Promise helpers
-// such as Anthropic's withResponse() are passed through to the original call.
+// such as Anthropic's withResponse() and asResponse() are passed through to
+// the original call.
 export function traceGenAICall<Result>(
   telemetry: SpanTelemetry,
   call: () => Result | Promise<Result>,
@@ -124,10 +130,37 @@ export function traceGenAICall<Result>(
     throw e;
   }
 
-  const traced = Promise.resolve(pending).then(
+  // Anthropic's APIPromise reads the response body only once it is awaited,
+  // and its asResponse() returns that same Response, unread. Awaiting the
+  // call here would read the body before an asResponse() caller can. So when
+  // the call has asResponse(), wait for the raw response first, and copy it
+  // for an asResponse() caller before the body is read.
+  const { withResponse, asResponse } = (pending ?? {}) as ResponseHelpers;
+  const rawResponse =
+    typeof asResponse === 'function'
+      ? Promise.resolve(asResponse.call(pending))
+      : undefined;
+  let rawRequested = false;
+  let rawCopy: unknown;
+  const awaited: Promise<Result> = rawResponse
+    ? rawResponse.then((response) => {
+        if (rawRequested) {
+          rawCopy = copyUnreadResponse(response);
+        }
+        return pending;
+      })
+    : Promise.resolve(pending);
+
+  const traced = awaited.then(
     (result) => {
       const { onStream } = handlers;
       if (onStream && isAsyncIterable(result)) {
+        if (rawRequested) {
+          // The caller reads the raw stream, so this one is never iterated.
+          telemetry.setStatus({ code: SpanStatusCode.OK });
+          telemetry.end();
+          return result;
+        }
         return wrapStream(result, telemetry, (items) =>
           setAttributesSafely(telemetry, () => onStream(items)),
         ) as Result;
@@ -149,18 +182,42 @@ export function traceGenAICall<Result>(
   // the error from the helper's own promise. Mark `traced` as handled so its
   // copy of the error is not an unhandled rejection. Only then: a caller that
   // awaits or ignores `traced` keeps the default behaviour.
-  for (const helper of ['withResponse', 'asResponse']) {
-    const fn = (pending as Record<string, unknown> | undefined)?.[helper];
-    if (typeof fn === 'function') {
-      Object.assign(traced, {
-        [helper]: (...args: unknown[]) => {
-          traced.catch(() => undefined);
-          return fn.apply(pending, args);
-        },
-      });
-    }
+  if (typeof withResponse === 'function') {
+    Object.assign(traced, {
+      withResponse: (...args: unknown[]) => {
+        traced.catch(() => undefined);
+        return withResponse.apply(pending, args);
+      },
+    });
+  }
+  if (rawResponse) {
+    Object.assign(traced, {
+      asResponse: () => {
+        rawRequested = true;
+        traced.catch(() => undefined);
+        // rawResponse's first callback, added above, takes the copy before
+        // this one runs. Called after the response has arrived, this returns
+        // the original Response.
+        return rawResponse.then((response) => rawCopy ?? response);
+      },
+    });
   }
   return traced;
+}
+
+// Returns an unread copy of a fetch Response, or undefined when none is
+// needed or possible. A streamed body is read only when the stream is
+// iterated, so the original stays unread and is handed over as it is.
+function copyUnreadResponse(response: unknown): unknown {
+  try {
+    const res = response as Response;
+    if (res.headers.get('content-type')?.includes('text/event-stream')) {
+      return undefined;
+    }
+    return res.clone();
+  } catch {
+    return undefined;
+  }
 }
 
 export function setAttributesSafely(
