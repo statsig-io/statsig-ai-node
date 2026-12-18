@@ -16,7 +16,11 @@ import {
   StatsigSpanType,
 } from '../otel/conventions';
 import { getEnvironmentSpanAttrsFromContext } from '../otel/environment-context';
-import { getPromptSpanAttrsFromContext } from '../otel/prompt-context';
+import {
+  getPromptSpanAttrsFromContext,
+  setWorkflowInputCaptureToContext,
+  WorkflowInputCapture,
+} from '../otel/prompt-context';
 import { OtelSingleton } from '../otel/singleton';
 import {
   getStatsigSpanAttrsFromContext,
@@ -37,6 +41,15 @@ type ToolInput = {
 type NamedInput = {
   type: 'workflow';
   name: string;
+  /**
+   * Whether the span records the template variables of a prompt rendered
+   * inside it as `statsig.llm.prompt_template_variables`. The variables
+   * usually hold end-user input, so when this is unset they follow input
+   * capture: the span records them only if a wrapped model call inside it has
+   * `capture_all` or `capture_input_messages` on. `true` or `false` overrides
+   * that.
+   */
+  captureTemplateVariables?: boolean;
 };
 
 type WrapCallInput = (NamedInput | ToolInput) & {
@@ -69,18 +82,24 @@ export function wrap<TFun extends (...args: any[]) => any>(
     }
     // The workflow span stands for the whole turn, so the LLM calls it makes
     // aren't marked `statsig.span.llm_root`.
+    let inputCapture: WorkflowInputCapture | undefined;
     if (input.type === 'workflow') {
       ctx = ctx.setValue(STATSIG_CTX_KEY_LLM_ROOT, opName);
+      [ctx, inputCapture] = setWorkflowInputCaptureToContext(ctx);
     }
 
     const result = tracer.startActiveSpan(opName, {}, ctx, (span) => {
       const telemetry = new SpanTelemetry(span, opName);
       // A workflow usually renders its prompt after the span starts, so the
-      // template variables are read again just before the span ends.
+      // template variables are read again just before the span ends. Unless
+      // captureTemplateVariables is set, they're recorded only if a model call
+      // inside the span captured its input. Tool spans never record them.
       const spanCtx = context.active();
       const getPromptAttrs = () =>
         getPromptSpanAttrsFromContext(spanCtx, {
-          includeTemplateVariables: input.type === 'workflow',
+          includeTemplateVariables:
+            input.type === 'workflow' &&
+            (input.captureTemplateVariables ?? inputCapture?.captured === true),
         });
       const end = () => {
         telemetry.setAttributes(getPromptAttrs());
@@ -143,6 +162,7 @@ export function startWorkflow<R>(
     name: string;
     user?: StatsigUser;
     attributes?: Record<string, unknown>;
+    captureTemplateVariables?: boolean;
   },
   fn: () => R,
 ): R {
@@ -151,6 +171,7 @@ export function startWorkflow<R>(
       type: 'workflow',
       name: args.name,
       user: args.user,
+      captureTemplateVariables: args.captureTemplateVariables,
       attributes: {
         ...args.attributes,
         [STATSIG_ATTR_SPAN_LLM_ROOT]: STATSIG_SPAN_LLM_ROOT_VALUE,

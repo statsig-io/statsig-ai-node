@@ -60,8 +60,8 @@ export class Prompt {
   }
 
   // Runs fn with the given version active, so traced model calls and workflow
-  // spans inside it are tagged with the version and the template variables
-  // passed to version.getPromptMessages().
+  // spans inside it are tagged with the version. The template variables passed
+  // to version.getPromptMessages() are added only where capture allows.
   withVersion<R>(
     version: PromptVersion,
     fn: (version: PromptVersion) => R,

@@ -46,7 +46,7 @@ Messages are only recorded when you opt in with `captureOptions` (for example `{
 
 Run the code that renders and sends a prompt inside `prompt.withLive(...)`, or `prompt.withVersion(version, ...)` for a Candidate. Wrapped model calls and `wrap` spans inside it get `statsig.llm.prompt_name`, `statsig.llm.prompt_version` and `statsig.llm.prompt_version_id`, which Statsig uses to attribute online eval grades to a version.
 
-The variables you pass to `getPromptMessages` are recorded as `statsig.llm.prompt_template_variables` (JSON), so the request can be re-run on another version. Model call spans only record them when input capture is on (`capture_all` or `capture_input_messages`). Workflow spans record the variables rendered inside them, so start the workflow inside the version scope.
+The variables you pass to `getPromptMessages` can be recorded as `statsig.llm.prompt_template_variables` (JSON), so the request can be re-run on another version. They usually hold what your users typed, so they follow input capture. Model call spans record them only when input capture is on (`capture_all` or `capture_input_messages`). A workflow span records the variables rendered inside it when a wrapped model call inside it has input capture on; start the workflow inside the version scope. Pass `captureTemplateVariables: true` or `false` to `wrap` or `startWorkflow` to record them or leave them off whatever the capture options. Tool spans never record them. `Eval()` record and scorer spans always record them, since they hold dataset inputs.
 
 ```ts
 const prompt = ai.getPrompt(user, 'support_bot');

@@ -238,7 +238,8 @@ function runSummaryScorer<Input, Output, Expected>(
 
 /**
  * Runs `fn` in a new root workflow span, so every record gets its own trace
- * even when Eval() is called inside another span.
+ * even when Eval() is called inside another span. Record and scorer spans keep
+ * the template variables: they hold dataset inputs, not live user input.
  */
 function startRecordTrace<R>(
   name: string,
@@ -246,7 +247,9 @@ function startRecordTrace<R>(
   fn: (ids: RecordTraceIDs) => R,
 ): R {
   return context.with(trace.deleteSpan(context.active()), () =>
-    startWorkflow({ name, attributes }, () => fn(getActiveSpanIDs())),
+    startWorkflow({ name, attributes, captureTemplateVariables: true }, () =>
+      fn(getActiveSpanIDs()),
+    ),
   );
 }
 
@@ -256,6 +259,7 @@ function startScorerSpan<R>(scorerName: string, fn: () => R): R {
       type: 'workflow',
       name: scorerName,
       attributes: { [STATSIG_ATTR_EVAL_SCORER_NAME]: scorerName },
+      captureTemplateVariables: true,
     },
     fn,
   )();

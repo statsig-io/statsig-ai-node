@@ -144,8 +144,8 @@ describe('Prompt context helpers', () => {
       expect(
         getPromptSpanAttrsFromContext(otelContext.active(), {
           includeTemplateVariables: false,
-        }),
-      ).not.toHaveProperty('statsig.llm.prompt_template_variables');
+        })['statsig.llm.prompt_template_variables'],
+      ).toBeUndefined();
     });
   });
 

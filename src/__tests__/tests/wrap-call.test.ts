@@ -24,6 +24,7 @@ import { OtelSingleton } from '../../otel/singleton';
 import { Prompt } from '../../prompts/Prompt';
 import { PromptVersion } from '../../prompts/PromptVersion';
 import { wrapOpenAI } from '../../wrappers/openai';
+import { GenAICaptureOptions } from '../../wrappers/openai-configs';
 import { startWorkflow, wrap } from '../../wrappers/wrap-call';
 import { MockScrapi } from '../shared/MockScrapi';
 import { getDCSFilePath } from '../shared/utils';
@@ -274,7 +275,10 @@ describe('wrap-call', () => {
     });
   });
 
-  it('tags workflow spans with the active version and the variables rendered inside them', async () => {
+  function makeSupportAgentPrompt(): {
+    prompt: Prompt;
+    version: PromptVersion;
+  } {
     const values: Record<string, unknown> = {
       name: 'v3',
       prompts: [{ role: 'user', content: 'Answer: {{input}}' }],
@@ -292,12 +296,20 @@ describe('wrap-call', () => {
       version,
       [],
     );
+    return { prompt, version };
+  }
+
+  it('tags workflow spans with the active version and the variables rendered inside them', async () => {
+    const { prompt, version } = makeSupportAgentPrompt();
 
     await prompt.withLive(() =>
-      startWorkflow({ name: 'agent-turn' }, async () => {
-        version.getPromptMessages({ input: 'Hi' });
-        wrap({ type: 'tool', name: 'lookup' }, () => 'ok')();
-      }),
+      startWorkflow(
+        { name: 'agent-turn', captureTemplateVariables: true },
+        async () => {
+          version.getPromptMessages({ input: 'Hi' });
+          wrap({ type: 'tool', name: 'lookup' }, () => 'ok')();
+        },
+      ),
     );
 
     await provider.forceFlush();
@@ -311,9 +323,9 @@ describe('wrap-call', () => {
       'statsig.llm.prompt_template_variables': JSON.stringify({ input: 'Hi' }),
     });
     expect(tool.attributes['statsig.llm.prompt_version_id']).toBe('version-3');
-    expect(tool.attributes).not.toHaveProperty(
-      'statsig.llm.prompt_template_variables',
-    );
+    expect(
+      tool.attributes['statsig.llm.prompt_template_variables'],
+    ).toBeUndefined();
 
     await StatsigAI.shared().flushEvents();
     const workflowEvent = scrapi
@@ -322,6 +334,254 @@ describe('wrap-call', () => {
     expect(
       workflowEvent?.metadata['statsig.llm.prompt_template_variables'],
     ).toBe(JSON.stringify({ input: 'Hi' }));
+  });
+
+  it.each([
+    ['not set', undefined],
+    ['false', false],
+  ])(
+    'leaves template variables off workflow spans when captureTemplateVariables is %s and no model call captures input',
+    async (_label, captureTemplateVariables) => {
+      const { prompt, version } = makeSupportAgentPrompt();
+
+      await prompt.withLive(() =>
+        wrap(
+          { type: 'workflow', name: 'agent-turn', captureTemplateVariables },
+          () => {
+            version.getPromptMessages({ input: 'Hi' });
+          },
+        )(),
+      );
+
+      await provider.forceFlush();
+      const workflow = exporter
+        .getFinishedSpans()
+        .find((s) => s.name === 'invoke_workflow')!;
+      expect(workflow.attributes).toMatchObject({
+        'statsig.llm.prompt_name': 'support_agent',
+        'statsig.llm.prompt_version_id': 'version-3',
+      });
+      expect(
+        workflow.attributes['statsig.llm.prompt_template_variables'],
+      ).toBeUndefined();
+
+      await StatsigAI.shared().flushEvents();
+      const workflowEvent = scrapi
+        .getLoggedEvents('statsig::gen_ai')
+        .find((e) => e.value === 'invoke_workflow');
+      expect(workflowEvent?.metadata['statsig.llm.prompt_version_id']).toBe(
+        'version-3',
+      );
+      expect(
+        workflowEvent?.metadata['statsig.llm.prompt_template_variables'],
+      ).toBeUndefined();
+    },
+  );
+
+  it('records template variables on wrap workflow spans that opt in', async () => {
+    const { prompt, version } = makeSupportAgentPrompt();
+
+    await prompt.withLive(() =>
+      wrap(
+        {
+          type: 'workflow',
+          name: 'agent-turn',
+          captureTemplateVariables: true,
+        },
+        () => {
+          version.getPromptMessages({ input: 'Hi' });
+        },
+      )(),
+    );
+
+    await provider.forceFlush();
+    const workflow = exporter
+      .getFinishedSpans()
+      .find((s) => s.name === 'invoke_workflow')!;
+    expect(workflow.attributes['statsig.llm.prompt_template_variables']).toBe(
+      JSON.stringify({ input: 'Hi' }),
+    );
+  });
+
+  function makeOpenAIClient(captureOptions: GenAICaptureOptions) {
+    return wrapOpenAI(
+      {
+        chat: { completions: { create: jest.fn() } },
+        completions: { create: jest.fn() },
+        embeddings: { create: jest.fn() },
+        images: { generate: jest.fn() },
+        moderations: {},
+        responses: {
+          create: jest.fn(async (params: { model: string }) => ({
+            id: 'resp_1',
+            model: params.model,
+            status: 'completed',
+            output: [],
+          })),
+        },
+      },
+      { captureOptions },
+    );
+  }
+
+  async function getTemplateVariablesBySpan(): Promise<
+    Record<string, unknown>
+  > {
+    await provider.forceFlush();
+    return Object.fromEntries(
+      exporter
+        .getFinishedSpans()
+        .map((span) => [
+          span.name,
+          span.attributes['statsig.llm.prompt_template_variables'],
+        ]),
+    );
+  }
+
+  it.each<[string, GenAICaptureOptions]>([
+    ['capture_input_messages', { capture_input_messages: true }],
+    ['capture_all', { capture_all: true }],
+  ])(
+    'records template variables on workflow spans when a model call inside has %s on',
+    async (_label, captureOptions) => {
+      const { prompt, version } = makeSupportAgentPrompt();
+      const client = makeOpenAIClient(captureOptions);
+
+      await prompt.withLive(() =>
+        wrap({ type: 'workflow', name: 'agent-turn' }, async () => {
+          version.getPromptMessages({ input: 'Hi' });
+          await client.responses.create({ model: 'gpt-test' });
+        })(),
+      );
+
+      expect(await getTemplateVariablesBySpan()).toStrictEqual({
+        'generate_content gpt-test': JSON.stringify({ input: 'Hi' }),
+        invoke_workflow: JSON.stringify({ input: 'Hi' }),
+      });
+
+      await StatsigAI.shared().flushEvents();
+      const workflowEvent = scrapi
+        .getLoggedEvents('statsig::gen_ai')
+        .find((e) => e.value === 'invoke_workflow');
+      expect(
+        workflowEvent?.metadata['statsig.llm.prompt_template_variables'],
+      ).toBe(JSON.stringify({ input: 'Hi' }));
+    },
+  );
+
+  it('leaves template variables off workflow spans when the model calls inside capture no input', async () => {
+    const { prompt, version } = makeSupportAgentPrompt();
+    const client = makeOpenAIClient({ capture_output_messages: true });
+
+    await prompt.withLive(() =>
+      wrap({ type: 'workflow', name: 'agent-turn' }, async () => {
+        version.getPromptMessages({ input: 'Hi' });
+        await client.responses.create({ model: 'gpt-test' });
+      })(),
+    );
+
+    expect(await getTemplateVariablesBySpan()).toStrictEqual({
+      'generate_content gpt-test': undefined,
+      invoke_workflow: undefined,
+    });
+  });
+
+  it('leaves template variables off workflow spans with captureTemplateVariables false, even with input capture on', async () => {
+    const { prompt, version } = makeSupportAgentPrompt();
+    const client = makeOpenAIClient({ capture_all: true });
+
+    await prompt.withLive(() =>
+      wrap(
+        {
+          type: 'workflow',
+          name: 'agent-turn',
+          captureTemplateVariables: false,
+        },
+        async () => {
+          version.getPromptMessages({ input: 'Hi' });
+          await client.responses.create({ model: 'gpt-test' });
+        },
+      )(),
+    );
+
+    expect(await getTemplateVariablesBySpan()).toStrictEqual({
+      'generate_content gpt-test': JSON.stringify({ input: 'Hi' }),
+      invoke_workflow: undefined,
+    });
+
+    await StatsigAI.shared().flushEvents();
+    const workflowEvent = scrapi
+      .getLoggedEvents('statsig::gen_ai')
+      .find((e) => e.value === 'invoke_workflow');
+    expect(workflowEvent?.metadata['statsig.llm.prompt_version_id']).toBe(
+      'version-3',
+    );
+    expect(
+      workflowEvent?.metadata['statsig.llm.prompt_template_variables'],
+    ).toBeUndefined();
+  });
+
+  it('follows input capture in the workflows around a model call, not beside it', async () => {
+    const { prompt, version } = makeSupportAgentPrompt();
+    const client = makeOpenAIClient({ capture_input_messages: true });
+
+    await prompt.withLive(() =>
+      wrap({ type: 'workflow', name: 'outer' }, async () => {
+        version.getPromptMessages({ input: 'Hi' });
+        await wrap({ type: 'workflow', name: 'no-calls' }, () => 'ok')();
+        await wrap({ type: 'tool', name: 'lookup' }, () =>
+          wrap({ type: 'workflow', name: 'inner' }, () =>
+            client.responses.create({ model: 'gpt-test' }),
+          )(),
+        )();
+      })(),
+    );
+
+    await provider.forceFlush();
+    const variablesByWorkflow = Object.fromEntries(
+      exporter
+        .getFinishedSpans()
+        .map((span) => [
+          span.attributes['statsig.gen_ai.workflow.name'] ?? span.name,
+          span.attributes['statsig.llm.prompt_template_variables'],
+        ]),
+    );
+    expect(variablesByWorkflow).toStrictEqual({
+      'generate_content gpt-test': JSON.stringify({ input: 'Hi' }),
+      inner: JSON.stringify({ input: 'Hi' }),
+      execute_tool: undefined,
+      'no-calls': undefined,
+      outer: JSON.stringify({ input: 'Hi' }),
+    });
+  });
+
+  it('startWorkflow spans follow input capture when captureTemplateVariables is not set', async () => {
+    const { prompt, version } = makeSupportAgentPrompt();
+    const client = makeOpenAIClient({ capture_input_messages: true });
+
+    await prompt.withLive(async () => {
+      await startWorkflow({ name: 'without-calls' }, () => {
+        version.getPromptMessages({ input: 'Hi' });
+      });
+      await startWorkflow({ name: 'with-capture' }, () =>
+        client.responses.create({ model: 'gpt-test' }),
+      );
+    });
+
+    await provider.forceFlush();
+    const variablesByWorkflow = Object.fromEntries(
+      exporter
+        .getFinishedSpans()
+        .filter((span) => span.name === 'invoke_workflow')
+        .map((span) => [
+          span.attributes['statsig.gen_ai.workflow.name'],
+          span.attributes['statsig.llm.prompt_template_variables'],
+        ]),
+    );
+    expect(variablesByWorkflow).toStrictEqual({
+      'without-calls': undefined,
+      'with-capture': JSON.stringify({ input: 'Hi' }),
+    });
   });
 
   describe('Statsig context propagation', () => {

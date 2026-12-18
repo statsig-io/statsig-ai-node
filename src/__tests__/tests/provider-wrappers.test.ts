@@ -1061,9 +1061,9 @@ describe('provider wrappers', () => {
         expect(span.attributes['statsig.llm.prompt_version_id']).toBe(
           'version-3',
         );
-        expect(span.attributes).not.toHaveProperty(
-          'statsig.llm.prompt_template_variables',
-        );
+        expect(
+          span.attributes['statsig.llm.prompt_template_variables'],
+        ).toBeUndefined();
       },
     );
   });

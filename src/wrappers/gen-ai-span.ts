@@ -14,7 +14,10 @@ import {
   StatsigSpanType,
 } from '../otel/conventions';
 import { getEnvironmentSpanAttrsFromContext } from '../otel/environment-context';
-import { getPromptSpanAttrsFromContext } from '../otel/prompt-context';
+import {
+  getPromptSpanAttrsFromContext,
+  recordInputCapture,
+} from '../otel/prompt-context';
 import {
   createResourceAttributes,
   StatsigResourceAttributes,
@@ -49,12 +52,17 @@ export function startGenAISpan(
     statsigAttrs[STATSIG_ATTR_SPAN_LLM_ROOT] = STATSIG_SPAN_LLM_ROOT_VALUE;
   }
 
+  const captureInput = Boolean(
+    captureOptions.capture_all || captureOptions.capture_input_messages,
+  );
+  if (captureInput) {
+    // Lets the workflow spans around this call record the variables too.
+    recordInputCapture(ctx);
+  }
   Object.assign(
     statsigAttrs,
     getPromptSpanAttrsFromContext(ctx, {
-      includeTemplateVariables: Boolean(
-        captureOptions.capture_all || captureOptions.capture_input_messages,
-      ),
+      includeTemplateVariables: captureInput,
     }),
   );
 

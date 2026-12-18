@@ -20,11 +20,14 @@ import {
   StatsigSpanType,
 } from '../../otel/conventions';
 import { OtelSingleton } from '../../otel/singleton';
+import { Prompt } from '../../prompts/Prompt';
+import { PromptVersion } from '../../prompts/PromptVersion';
 import { wrapOpenAI } from '../../wrappers/openai';
 import { wrap } from '../../wrappers/wrap-call';
 import { EvalHooks } from '../../evals/EvalHooks';
 import { EvalParameters } from '../../evals/EvalParameters';
 import { ScorerFunctionArgs, ScoreWithMetadata } from '../../evals/EvalScorer';
+import { StatsigUser } from '@statsig/statsig-node-core';
 import { z } from 'zod';
 import { z as z3 } from 'zod/v3';
 
@@ -256,6 +259,55 @@ describe('Eval', () => {
         code: SpanStatusCode.ERROR,
         message: 'Task failed',
       });
+    });
+
+    test('keeps the template variables on record and scorer spans', async () => {
+      const values: Record<string, unknown> = {
+        name: 'v3',
+        prompts: [{ role: 'user', content: 'Answer: {{input}}' }],
+      };
+      const version = new PromptVersion(
+        {
+          name: 'prompt_config:version-3',
+          getValue: (key: string, fallback: unknown) => values[key] ?? fallback,
+        } as never,
+        true,
+      );
+      const prompt = new Prompt(
+        new StatsigUser({ userID: 'user-1' }),
+        'support_agent',
+        version,
+        [],
+      );
+
+      const { results } = await prompt.withLive((live) =>
+        Eval('template-variables', {
+          data: [{ input: 'Hi' }],
+          task: (input: string) => {
+            live.getPromptMessages({ input });
+            return input;
+          },
+          scorer: () => 1,
+        }),
+      );
+
+      const [result] = results;
+      const spans = exporter.getFinishedSpans();
+      const recordSpan = spans.find(
+        (span) => span.spanContext().spanId === result.spanID,
+      );
+      const scorerSpan = spans.find(
+        (span) =>
+          span.parentSpanContext?.spanId === result.spanID &&
+          span.attributes[STATSIG_ATTR_EVAL_SCORER_NAME] === 'Grader',
+      );
+      const variables = JSON.stringify({ input: 'Hi' });
+      expect(
+        recordSpan?.attributes['statsig.llm.prompt_template_variables'],
+      ).toBe(variables);
+      expect(
+        scorerSpan?.attributes['statsig.llm.prompt_template_variables'],
+      ).toBe(variables);
     });
   });
 

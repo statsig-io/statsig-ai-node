@@ -9,6 +9,7 @@ import {
   STATSIG_CTX_KEY_ACTIVE_PROMPT_TEMPLATE,
   STATSIG_CTX_KEY_ACTIVE_PROMPT_VERSION,
   STATSIG_CTX_KEY_ACTIVE_PROMPT_VERSION_ID,
+  STATSIG_CTX_KEY_WORKFLOW_INPUT_CAPTURE,
 } from './conventions';
 
 // The template variables aren't known when a version scope starts; they arrive
@@ -73,6 +74,48 @@ export function getPromptSpanAttrsFromContext(
   }
 
   return attrs;
+}
+
+// A workflow span that leaves captureTemplateVariables unset records the
+// template variables only if a model call inside it was traced with input
+// capture on. The workflow puts this object in its context, and each model call
+// that captures its input marks it, and the ones of any workflows around it.
+export type WorkflowInputCapture = {
+  captured: boolean;
+  parent?: WorkflowInputCapture;
+};
+
+export function setWorkflowInputCaptureToContext(
+  ctx: Context,
+): [Context, WorkflowInputCapture] {
+  const capture: WorkflowInputCapture = {
+    captured: false,
+    parent: getWorkflowInputCapture(ctx),
+  };
+  return [
+    ctx.setValue(STATSIG_CTX_KEY_WORKFLOW_INPUT_CAPTURE, capture),
+    capture,
+  ];
+}
+
+export function recordInputCapture(ctx: Context): void {
+  for (
+    let capture = getWorkflowInputCapture(ctx);
+    capture;
+    capture = capture.parent
+  ) {
+    capture.captured = true;
+  }
+}
+
+function getWorkflowInputCapture(
+  ctx: Context,
+): WorkflowInputCapture | undefined {
+  const capture = ctx.getValue(STATSIG_CTX_KEY_WORKFLOW_INPUT_CAPTURE);
+  if (capture == null || typeof capture !== 'object') {
+    return undefined;
+  }
+  return capture as WorkflowInputCapture;
 }
 
 function getActivePromptTemplate(ctx: Context): ActivePromptTemplate | null {
