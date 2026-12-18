@@ -1,7 +1,7 @@
 import { DynamicConfig } from '@statsig/statsig-node-core';
 import { DynamicConfigRC } from '../wrappers/statsig';
-import Mustache from 'mustache';
 import { recordPromptTemplateVariables } from '../otel/prompt-context';
+import { renderPromptTemplate } from './renderPromptTemplate';
 
 export type PromptParams = {
   [key: string]: any;
@@ -114,22 +114,25 @@ export class PromptVersion {
     return value;
   }
 
+  /**
+   * Renders this version's messages as Mustache templates with `params`.
+   *
+   * Pass strings, numbers, booleans, and plain objects and arrays of them.
+   * Templates read the keys of plain objects and the indexes and `length` of
+   * arrays and strings. They don't read inherited members such as
+   * `constructor` or the fields and methods of class instances, they don't
+   * run getters, and they don't call functions: those render as empty.
+   * Values are not HTML-escaped.
+   */
   getPromptMessages(params: PromptParams): PromptMessage[] {
     const prompts = this._promptVariant.getValue('prompts', [
       { role: 'system', content: '' },
     ]);
     recordPromptTemplateVariables(this._id, params);
 
-    const originalEscape = Mustache.escape;
-    Mustache.escape = (text: string) => text;
-
-    try {
-      return prompts.map((p: { role: string; content: string }) => ({
-        role: p.role,
-        content: Mustache.render(p.content, params),
-      }));
-    } finally {
-      Mustache.escape = originalEscape;
-    }
+    return prompts.map((p: { role: string; content: string }) => ({
+      role: p.role,
+      content: renderPromptTemplate(p.content, params),
+    }));
   }
 }

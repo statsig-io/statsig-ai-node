@@ -78,6 +78,8 @@ const runTurn = wrap({ type: 'workflow', name: 'support_turn' }, (version) =>
 await prompt.withLive(runTurn);
 ```
 
+`getPromptMessages` renders each message as a Mustache template. Pass strings, numbers, booleans, and plain objects and arrays of them. Templates read the keys of plain objects and the indexes and `length` of arrays and strings. They don't read inherited members such as `constructor` or the fields and methods of class instances, they don't run getters, and they don't call functions: those render as empty. A class instance on its own renders as its string form. To use its fields, copy the ones the prompt needs into a plain object, for example `{ user: { name: user.name } }`. Values are not HTML-escaped.
+
 ### Marking the environment
 
 The `environment` option of `initializeTracing` (defaults to `NODE_ENV`) is recorded on the resource as `deployment.environment.name`. To tag only some spans, for example evals running in the same process as production code, run that code inside `withStatsigEnvironment`. Spans started inside it get a `statsig.environment` attribute, which overrides the resource value for those spans.
