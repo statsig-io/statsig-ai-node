@@ -145,10 +145,19 @@ export function traceGenAICall<Result>(
     },
   );
 
+  // A caller using a helper awaits the original call, not `traced`, and gets
+  // the error from the helper's own promise. Mark `traced` as handled so its
+  // copy of the error is not an unhandled rejection. Only then: a caller that
+  // awaits or ignores `traced` keeps the default behaviour.
   for (const helper of ['withResponse', 'asResponse']) {
     const fn = (pending as Record<string, unknown> | undefined)?.[helper];
     if (typeof fn === 'function') {
-      Object.assign(traced, { [helper]: fn.bind(pending) });
+      Object.assign(traced, {
+        [helper]: (...args: unknown[]) => {
+          traced.catch(() => undefined);
+          return fn.apply(pending, args);
+        },
+      });
     }
   }
   return traced;
