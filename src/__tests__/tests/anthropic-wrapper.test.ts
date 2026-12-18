@@ -9,6 +9,12 @@ import {
 
 import { OtelSingleton } from '../../otel/singleton';
 import { wrapAnthropic } from '../../wrappers/anthropic';
+import { GenAICaptureOptions } from '../../wrappers/openai-configs';
+import {
+  expectExceptionDetails,
+  expectNowhere,
+  expectOnlyTheExceptionType,
+} from '../shared/exception-assertions';
 
 describe('wrapAnthropic', () => {
   const params = {
@@ -47,13 +53,17 @@ describe('wrapAnthropic', () => {
     OtelSingleton.__reset();
   });
 
-  function makeClient(response: () => Response): Anthropic {
+  function makeClient(
+    response: () => Response,
+    captureOptions?: GenAICaptureOptions,
+  ): Anthropic {
     return wrapAnthropic(
       new Anthropic({
         apiKey: 'test',
         maxRetries: 0,
         fetch: async () => response(),
       }),
+      { captureOptions },
     );
   }
 
@@ -120,19 +130,34 @@ describe('wrapAnthropic', () => {
   ])(
     'gives a failed call to a caller using %s and leaves no unhandled rejection',
     async (_name, call) => {
-      await expect(call(makeClient(errorResponse))).rejects.toBeInstanceOf(
-        Anthropic.BadRequestError,
+      const error = await call(makeClient(errorResponse)).catch(
+        (e: unknown) => e,
       );
+      expect(error).toBeInstanceOf(Anthropic.BadRequestError);
 
       // Unhandled-rejection detection runs on a later macrotask turn.
       await new Promise((resolve) => setTimeout(resolve, 100));
       expect(unhandled).toEqual([]);
       const spans = exporter.getFinishedSpans();
       expect(spans).toHaveLength(1);
-      expect(spans[0].status.code).toBe(SpanStatusCode.ERROR);
-      expect(spans[0].status.message).toContain('bad model');
+      expectOnlyTheExceptionType(spans[0], undefined, error as Error);
+      expectNowhere(spans[0], undefined, 'bad model');
     },
   );
+
+  it('records the error message of a failed call with capture_exception_details', async () => {
+    const client = makeClient(errorResponse, {
+      capture_exception_details: true,
+    });
+
+    const error = await client.messages.create(params).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(Anthropic.BadRequestError);
+    expect((error as Error).message).toContain('bad model');
+    const spans = exporter.getFinishedSpans();
+    expect(spans).toHaveLength(1);
+    expectExceptionDetails(spans[0], undefined, error as Error);
+  });
 
   it('returns the message and the raw response from withResponse()', async () => {
     const client = makeClient(messageResponse);

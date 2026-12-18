@@ -26,6 +26,11 @@ import { PromptVersion } from '../../prompts/PromptVersion';
 import { wrapOpenAI } from '../../wrappers/openai';
 import { GenAICaptureOptions } from '../../wrappers/openai-configs';
 import { startWorkflow, wrap } from '../../wrappers/wrap-call';
+import {
+  expectExceptionDetails,
+  expectOnlyTheExceptionType,
+  Metadata,
+} from '../shared/exception-assertions';
 import { MockScrapi } from '../shared/MockScrapi';
 import { getDCSFilePath } from '../shared/utils';
 
@@ -149,13 +154,14 @@ describe('wrap-call', () => {
   });
 
   it('marks spans as errors when wrapped async functions reject', async () => {
+    const error = new Error('bad news');
     const wrapped = wrap(
       {
         type: 'workflow',
         name: 'embedding',
       },
       async () => {
-        throw new Error('bad news');
+        throw error;
       },
     );
 
@@ -189,6 +195,118 @@ describe('wrap-call', () => {
     expect(event.value).toBe('invoke_workflow');
     expect(event.metadata['statsig.gen_ai.workflow.name']).toBe('embedding');
     expect(event.metadata['span.status_code']).toBe('ERROR');
+    expectOnlyTheExceptionType(span, event.metadata, error);
+  });
+
+  describe('exception details', () => {
+    function userError(): Error {
+      return new Error('no account for jane@example.com');
+    }
+
+    // The one finished span and its statsig::gen_ai event metadata.
+    async function finished(): Promise<{
+      span: ReturnType<InMemorySpanExporter['getFinishedSpans']>[number];
+      metadata: Metadata;
+    }> {
+      await provider.forceFlush();
+      const spans = exporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      await StatsigAI.shared().flushEvents();
+      const events = scrapi.getLoggedEvents('statsig::gen_ai');
+      expect(events).toHaveLength(1);
+      expect(events[0].value).toBe(spans[0].name);
+      return { span: spans[0], metadata: events[0].metadata };
+    }
+
+    it.each([undefined, false])(
+      'records only the exception type when a workflow rejects, with captureExceptionDetails %s',
+      async (captureExceptionDetails) => {
+        const error = userError();
+        const wrapped = wrap(
+          { type: 'workflow', name: 'lookup', captureExceptionDetails },
+          async () => {
+            throw error;
+          },
+        );
+
+        await expect(wrapped()).rejects.toBe(error);
+
+        const { span, metadata } = await finished();
+        expectOnlyTheExceptionType(span, metadata, error);
+      },
+    );
+
+    it('records only the exception type when a tool throws, by default', async () => {
+      const error = userError();
+      const wrapped = wrap({ type: 'tool', name: 'find_account' }, () => {
+        throw error;
+      });
+
+      expect(() => wrapped()).toThrow(error);
+
+      const { span, metadata } = await finished();
+      expect(span.name).toBe('execute_tool');
+      expectOnlyTheExceptionType(span, metadata, error);
+    });
+
+    it('records only the exception type when a startWorkflow body throws, by default', async () => {
+      const error = userError();
+
+      expect(() =>
+        startWorkflow({ name: 'support' }, () => {
+          throw error;
+        }),
+      ).toThrow(error);
+
+      const { span, metadata } = await finished();
+      expectOnlyTheExceptionType(span, metadata, error);
+    });
+
+    it('records the message and stack trace when a workflow rejects, with captureExceptionDetails', async () => {
+      const error = userError();
+      const wrapped = wrap(
+        { type: 'workflow', name: 'lookup', captureExceptionDetails: true },
+        async () => {
+          throw error;
+        },
+      );
+
+      await expect(wrapped()).rejects.toBe(error);
+
+      const { span, metadata } = await finished();
+      expectExceptionDetails(span, metadata, error);
+    });
+
+    it('records the message and stack trace when a tool throws, with captureExceptionDetails', async () => {
+      const error = userError();
+      const wrapped = wrap(
+        { type: 'tool', name: 'find_account', captureExceptionDetails: true },
+        () => {
+          throw error;
+        },
+      );
+
+      expect(() => wrapped()).toThrow(error);
+
+      const { span, metadata } = await finished();
+      expectExceptionDetails(span, metadata, error);
+    });
+
+    it('records the message and stack trace when a startWorkflow body rejects, with captureExceptionDetails', async () => {
+      const error = userError();
+
+      await expect(
+        startWorkflow(
+          { name: 'support', captureExceptionDetails: true },
+          async () => {
+            throw error;
+          },
+        ),
+      ).rejects.toBe(error);
+
+      const { span, metadata } = await finished();
+      expectExceptionDetails(span, metadata, error);
+    });
   });
 
   it('startWorkflow adds llm root attribute and forwards custom attributes', async () => {

@@ -22,11 +22,18 @@ export class SpanTelemetry {
   private readonly startTime: number;
   private ended = false;
 
+  /**
+   * @param captureExceptionDetails whether `recordException` and `fail` record
+   * an exception's message and stack trace, as well as its type. Exception
+   * text can hold user input, such as a provider error that quotes the
+   * request, so leave it false unless the integrator opted in.
+   */
   constructor(
     public readonly span: Span,
     private readonly spanName: string,
     private readonly maxJSONChars: number = 40_000,
     private readonly otelResourceAttributes: StatsigResourceAttributes = createResourceAttributes(),
+    private readonly captureExceptionDetails: boolean = false,
   ) {
     this.metadata['span.name'] = spanName;
     const ctx = span.spanContext();
@@ -76,16 +83,37 @@ export class SpanTelemetry {
     }
   }
 
+  /**
+   * Adds an `exception` event to the span and `exception.type` to the
+   * `statsig::gen_ai` event. By default the span event holds only
+   * `exception.type`. With exception details captured, it's
+   * `span.recordException`'s event, which also holds the message and stack
+   * trace, and the `statsig::gen_ai` event gets `exception.message`.
+   */
   public recordException(error: any): void {
-    this.span.recordException(error);
     const type = error?.name ?? error?.constructor?.name ?? undefined;
-    const message =
-      error?.message ?? (typeof error === 'string' ? error : undefined);
+    if (this.captureExceptionDetails) {
+      this.span.recordException(error);
+      const message =
+        error?.message ?? (typeof error === 'string' ? error : undefined);
+      if (message) {
+        this.metadata['exception.message'] = String(message);
+      }
+    } else {
+      // The type only, named the way span.recordException names it: the
+      // error's code, then its name.
+      const eventType =
+        error !== null && typeof error === 'object' && error.code
+          ? String(error.code)
+          : type;
+      if (eventType) {
+        this.span.addEvent('exception', {
+          'exception.type': String(eventType),
+        });
+      }
+    }
     if (type) {
       this.metadata['exception.type'] = String(type);
-    }
-    if (message) {
-      this.metadata['exception.message'] = String(message);
     }
   }
 
@@ -96,12 +124,22 @@ export class SpanTelemetry {
     });
   }
 
+  /**
+   * Records `error` with `recordException` and marks the span ERROR. By
+   * default the status has no message. With exception details captured, its
+   * message is the exception's, also recorded as `span.status_message` on the
+   * `statsig::gen_ai` event.
+   */
   public fail(error: any): void {
     this.recordException(error);
-    this.setStatus({
-      code: SpanStatusCode.ERROR,
-      message: error?.message ?? String(error),
-    });
+    this.setStatus(
+      this.captureExceptionDetails
+        ? {
+            code: SpanStatusCode.ERROR,
+            message: error?.message ?? String(error),
+          }
+        : { code: SpanStatusCode.ERROR },
+    );
   }
 
   public end(): void {

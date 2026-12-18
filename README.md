@@ -42,6 +42,21 @@ const gemini = wrapGemini(new GoogleGenAI({})); // models.generateContent / gene
 
 Messages are only recorded when you opt in with `captureOptions` (for example `{ captureOptions: { capture_all: true } }`). All wrappers record `gen_ai.input.messages`, `gen_ai.output.messages` and `gen_ai.system_instructions` in the [OpenTelemetry GenAI message format](https://opentelemetry.io/docs/specs/semconv/gen-ai/gen-ai-spans/) (`role` + `parts` such as `text`, `tool_call` and `tool_call_response`).
 
+### Failed calls
+
+When a wrapped model call fails, or a function wrapped with `wrap` or `startWorkflow` throws, its span is marked `ERROR` and gets an `exception` event. Exception messages can quote the request or hold what your users typed, so by default the span records only the exception's type (`exception.type`): no status message, `exception.message` or `exception.stacktrace`. To record the message and stack trace too, set `capture_exception_details: true` in `captureOptions` for model calls (`capture_all` includes it), and pass `captureExceptionDetails: true` to `wrap` or `startWorkflow` for workflow and tool spans. `Eval()` record and scorer spans always record them, since they run on dataset inputs.
+
+```ts
+const openai = wrapOpenAI(new OpenAI(), {
+  captureOptions: { capture_exception_details: true },
+});
+
+const lookup = wrap(
+  { type: 'tool', name: 'lookup_order', captureExceptionDetails: true },
+  lookupOrder,
+);
+```
+
 ### Tagging calls with a prompt version
 
 Run the code that renders and sends a prompt inside `prompt.withLive(...)`, or `prompt.withVersion(version, ...)` for a Candidate. Wrapped model calls and `wrap` spans inside it get `statsig.llm.prompt_name`, `statsig.llm.prompt_version` and `statsig.llm.prompt_version_id`, which Statsig uses to attribute online eval grades to a version.
@@ -75,7 +90,7 @@ await withStatsigEnvironment('staging_canary', () => handleRequest(req));
 
 ### Tracing evals
 
-When tracing is initialized, `Eval()` gives each record its own trace. The root span is a `workflow` span marked `statsig.environment=eval`, with `statsig.eval.name`, `statsig.eval.run_name` and `statsig.eval.record_index`. LLM calls the task makes through `wrapOpenAI`, `wrapAnthropic` or `wrapGemini` are its children, and each scorer runs in its own child span. Each result's `traceID` and `spanID` are sent to Statsig with the scores, and `Eval()` flushes the spans before it returns.
+When tracing is initialized, `Eval()` gives each record its own trace. The root span is a `workflow` span marked `statsig.environment=eval`, with `statsig.eval.name`, `statsig.eval.run_name` and `statsig.eval.record_index`. LLM calls the task makes through `wrapOpenAI`, `wrapAnthropic` or `wrapGemini` are its children, and each scorer runs in its own child span. A record span whose task throws keeps the exception's message and stack trace. Each result's `traceID` and `spanID` are sent to Statsig with the scores, and `Eval()` flushes the spans before it returns.
 
 ### Joining a Statsig eval trace
 

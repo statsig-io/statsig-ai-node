@@ -94,7 +94,15 @@ export function startGenAISpan(
     resources = createResourceAttributes();
   }
 
-  const telemetry = new SpanTelemetry(span, spanName, maxJSONChars, resources);
+  const telemetry = new SpanTelemetry(
+    span,
+    spanName,
+    maxJSONChars,
+    resources,
+    Boolean(
+      captureOptions.capture_all || captureOptions.capture_exception_details,
+    ),
+  );
   telemetry.setAttributes(attributes);
   return telemetry;
 }

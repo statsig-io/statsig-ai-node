@@ -30,6 +30,7 @@ import { ScorerFunctionArgs, ScoreWithMetadata } from '../../evals/EvalScorer';
 import { StatsigUser } from '@statsig/statsig-node-core';
 import { z } from 'zod';
 import { z as z3 } from 'zod/v3';
+import { expectExceptionDetails } from '../shared/exception-assertions';
 
 describe('Eval', () => {
   const ORIGINAL_API_KEY = process.env.STATSIG_API_KEY;
@@ -238,10 +239,11 @@ describe('Eval', () => {
     });
 
     test('marks the record span as failed when the task throws', async () => {
+      const error = new Error('Task failed');
       const { results } = await Eval('failing', {
         data: [{ input: 'Boom' }],
         task: (): string => {
-          throw new Error('Task failed');
+          throw error;
         },
         scorer: () => 1,
       });
@@ -259,6 +261,8 @@ describe('Eval', () => {
         code: SpanStatusCode.ERROR,
         message: 'Task failed',
       });
+      // Record spans keep the exception's message and stack trace.
+      expectExceptionDetails(recordSpan!, undefined, error);
     });
 
     test('keeps the template variables on record and scorer spans', async () => {

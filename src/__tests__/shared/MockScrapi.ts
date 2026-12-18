@@ -2,6 +2,7 @@ import { readFile, unlink, writeFile } from 'node:fs/promises';
 
 import compression from 'compression';
 import { exec } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import express from 'express';
 import http from 'http';
 import os from 'node:os';
@@ -150,9 +151,12 @@ async function decompressZstd(req: express.Request): Promise<boolean> {
       req.on('end', async () => {
         const buffer = Buffer.concat(chunks);
 
-        // Create temporary files for input and output
-        const inputPath = path.join(os.tmpdir(), `zstd-input-${Date.now()}`);
-        const outputPath = path.join(os.tmpdir(), `zstd-output-${Date.now()}`);
+        // Create temporary files for input and output. Test files run in
+        // parallel, so the names must be unique: zstd waits for an answer
+        // when its output file already exists.
+        const id = randomUUID();
+        const inputPath = path.join(os.tmpdir(), `zstd-input-${id}`);
+        const outputPath = path.join(os.tmpdir(), `zstd-output-${id}`);
 
         try {
           // Write compressed data to temp file

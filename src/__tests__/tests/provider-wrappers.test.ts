@@ -17,6 +17,10 @@ import { wrapAnthropic } from '../../wrappers/anthropic';
 import { wrapGemini } from '../../wrappers/gemini';
 import { wrapOpenAI } from '../../wrappers/openai';
 import { GenAICaptureOptions } from '../../wrappers/openai-configs';
+import {
+  expectExceptionDetails,
+  expectOnlyTheExceptionType,
+} from '../shared/exception-assertions';
 
 async function* yieldAll<T>(items: T[]): AsyncGenerator<T> {
   for (const item of items) {
@@ -315,11 +319,10 @@ describe('provider wrappers', () => {
     });
 
     it('marks the span as failed when the call rejects, and skips unsupported clients', async () => {
+      const error = new Error('overloaded');
       const client = wrapAnthropic({
         messages: {
-          create: jest.fn((_params: unknown) =>
-            Promise.reject(new Error('overloaded')),
-          ),
+          create: jest.fn((_params: unknown) => Promise.reject(error)),
         },
       });
 
@@ -327,10 +330,7 @@ describe('provider wrappers', () => {
         client.messages.create({ model: 'claude-test', messages: [] }),
       ).rejects.toThrow('overloaded');
       const [span] = exporter.getFinishedSpans();
-      expect(span.status).toMatchObject({
-        code: SpanStatusCode.ERROR,
-        message: 'overloaded',
-      });
+      expectOnlyTheExceptionType(span, undefined, error);
 
       const notAClient = { chat: {} };
       expect(wrapAnthropic(notAClient)).toBe(notAClient);
@@ -489,6 +489,7 @@ describe('provider wrappers', () => {
     function makeOpenAI(overrides: {
       chatCreate?: jest.Mock;
       responsesCreate?: jest.Mock;
+      captureOptions?: GenAICaptureOptions;
     }) {
       return wrapOpenAI(
         {
@@ -499,9 +500,54 @@ describe('provider wrappers', () => {
           moderations: {},
           responses: { create: overrides.responsesCreate ?? jest.fn() },
         },
-        { captureOptions },
+        { captureOptions: overrides.captureOptions ?? captureOptions },
       );
     }
+
+    async function failStream(
+      captureOptions: GenAICaptureOptions,
+    ): Promise<{ error: Error; span: ReadableSpan }> {
+      const error = new Error('stream broke after: Is checkout on?');
+      async function* chunks(): AsyncGenerator<unknown> {
+        yield {
+          id: 'chatcmpl_3',
+          model: 'gpt-test',
+          choices: [{ index: 0, delta: { role: 'assistant', content: 'Let' } }],
+        };
+        throw error;
+      }
+      const client = makeOpenAI({
+        chatCreate: jest.fn(async (_params: unknown) => chunks()),
+        captureOptions,
+      });
+
+      const stream = (await client.chat.completions.create({
+        model: 'gpt-test',
+        stream: true,
+        messages: [{ role: 'user', content: 'Is checkout on?' }],
+      })) as unknown as AsyncIterable<unknown>;
+      await expect(async () => {
+        for await (const _chunk of stream) {
+          // consume
+        }
+      }).rejects.toBe(error);
+
+      const spans = exporter.getFinishedSpans();
+      expect(spans).toHaveLength(1);
+      return { error, span: spans[0] };
+    }
+
+    it('records only the exception type when a stream fails, by default', async () => {
+      const { error, span } = await failStream({});
+      expectOnlyTheExceptionType(span, undefined, error);
+    });
+
+    it('records the exception details when a stream fails with capture_exception_details', async () => {
+      const { error, span } = await failStream({
+        capture_exception_details: true,
+      });
+      expectExceptionDetails(span, undefined, error);
+    });
 
     it('records Chat Completions tool calls in the OpenTelemetry format and calls the API once', async () => {
       const chatCreate = jest.fn(async (_params: unknown) => ({

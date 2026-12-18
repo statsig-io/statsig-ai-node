@@ -56,6 +56,15 @@ type WrapCallInput = (NamedInput | ToolInput) & {
   attributes?: Record<string, AttributeValue>;
   user?: StatsigUser;
   activityID?: string;
+  /**
+   * Whether the span records the message and stack trace of an exception the
+   * wrapped function throws or rejects with: as the status message, in the
+   * span's `exception` event, and as `exception.message` and
+   * `span.status_message` on its `statsig::gen_ai` event. Exception messages
+   * can hold end-user input or identifiers, so by default the span records
+   * only `exception.type`.
+   */
+  captureExceptionDetails?: boolean;
 };
 
 const NAME_PREFIX = 'gen_ai.';
@@ -89,7 +98,13 @@ export function wrap<TFun extends (...args: any[]) => any>(
     }
 
     const result = tracer.startActiveSpan(opName, {}, ctx, (span) => {
-      const telemetry = new SpanTelemetry(span, opName);
+      const telemetry = new SpanTelemetry(
+        span,
+        opName,
+        undefined,
+        undefined,
+        input.captureExceptionDetails === true,
+      );
       // A workflow usually renders its prompt after the span starts, so the
       // template variables are read again just before the span ends. Unless
       // captureTemplateVariables is set, they're recorded only if a model call
@@ -104,6 +119,10 @@ export function wrap<TFun extends (...args: any[]) => any>(
       const end = () => {
         telemetry.setAttributes(getPromptAttrs());
         telemetry.end();
+      };
+      const fail = (e: unknown) => {
+        telemetry.fail(e);
+        end();
       };
       try {
         telemetry.setAttributes(input.attributes || {});
@@ -130,24 +149,14 @@ export function wrap<TFun extends (...args: any[]) => any>(
               return res;
             })
             .catch((e: unknown) => {
-              telemetry.recordException(e as Error);
-              telemetry.setStatus({
-                code: SpanStatusCode.ERROR,
-                message: (e as Error).message,
-              });
-              end();
+              fail(e);
               throw e;
             }) as ReturnType<TFun>;
         }
         end();
         return result;
       } catch (e) {
-        telemetry.recordException(e as Error);
-        telemetry.setStatus({
-          code: SpanStatusCode.ERROR,
-          message: (e as Error).message,
-        });
-        end();
+        fail(e);
         throw e;
       }
     });
@@ -163,6 +172,7 @@ export function startWorkflow<R>(
     user?: StatsigUser;
     attributes?: Record<string, unknown>;
     captureTemplateVariables?: boolean;
+    captureExceptionDetails?: boolean;
   },
   fn: () => R,
 ): R {
@@ -172,6 +182,7 @@ export function startWorkflow<R>(
       name: args.name,
       user: args.user,
       captureTemplateVariables: args.captureTemplateVariables,
+      captureExceptionDetails: args.captureExceptionDetails,
       attributes: {
         ...args.attributes,
         [STATSIG_ATTR_SPAN_LLM_ROOT]: STATSIG_SPAN_LLM_ROOT_VALUE,

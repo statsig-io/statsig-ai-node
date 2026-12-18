@@ -19,6 +19,15 @@ export interface GenAICaptureOptions {
   capture_output_messages?: boolean;
   capture_system_instructions?: boolean;
   capture_tool_definitions?: boolean;
+  /**
+   * Whether a failed call's span records the exception's message and stack
+   * trace: as the status message, in the span's `exception` event, and as
+   * `exception.message` and `span.status_message` on its `statsig::gen_ai`
+   * event. Otherwise it records only `exception.type`. A provider's error
+   * message can quote the request, so this is off unless you set it or
+   * `capture_all`.
+   */
+  capture_exception_details?: boolean;
 }
 
 export interface StatsigOpenAIProxyConfig {
