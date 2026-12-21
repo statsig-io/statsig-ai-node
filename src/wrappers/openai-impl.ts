@@ -286,13 +286,15 @@ export class StatsigOpenAIProxy {
           try {
             const data = await originalCall(params, options);
             telemetry.recordTimeToFirstToken();
-            telemetry.setStatus({ code: SpanStatusCode.OK });
             telemetry.setAttributes(
               extractSingleOAIResponseAttributes(
                 data ?? {},
                 this._captureOptions,
               ),
             );
+            // After the attributes: OK is final, so the catch below couldn't
+            // mark the span ERROR if recording them threw.
+            telemetry.setStatus({ code: SpanStatusCode.OK });
             return data;
           } catch (e: any) {
             telemetry.fail(e);

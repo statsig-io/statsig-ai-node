@@ -135,13 +135,15 @@ export function wrap<TFun extends (...args: any[]) => any>(
         telemetry.setAttributes(contextAttributes);
         telemetry.setAttributes(getAttributesForInputType(input));
 
-        telemetry.setStatus({ code: SpanStatusCode.OK });
+        // OK is set only once `fn` has succeeded, and before the span ends.
+        // OpenTelemetry treats OK as final (OpenTelemetry JS from 2.12), so an
+        // earlier OK would hide the ERROR that `fail` sets.
         const result = fn(...args);
         if (isThenable(result)) {
           return result
             .then((res) => {
-              end();
               telemetry.setStatus({ code: SpanStatusCode.OK });
+              end();
               return res;
             })
             .catch((e: unknown) => {
@@ -149,6 +151,7 @@ export function wrap<TFun extends (...args: any[]) => any>(
               throw e;
             }) as ReturnType<TFun>;
         }
+        telemetry.setStatus({ code: SpanStatusCode.OK });
         end();
         return result;
       } catch (e) {
