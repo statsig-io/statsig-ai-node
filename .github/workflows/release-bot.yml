@@ -9,30 +9,32 @@ on:
 
 jobs:
   run:
-    if: startsWith(github.head_ref, 'releases/') || startsWith(github.head_ref, 'betas/') || github.event_name == 'release'
+    if: github.event_name == 'pull_request' && (startsWith(github.head_ref, 'releases/') || startsWith(github.head_ref, 'betas/'))
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: statsig-io/statsig-publish-sdk-action@04d21a10fb5692b28d19a4b974ea323ddd3d92bf # v2.0.1
+        with:
+          kong-private-key: ${{ secrets.KONG_GH_APP_PRIVATE_KEY }}
+
+  publish:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: statsig-io/statsig-publish-sdk-action@04d21a10fb5692b28d19a4b974ea323ddd3d92bf # v2.0.1
-        if: github.event_name == 'pull_request'
-        with:
-          kong-private-key: ${{ secrets.KONG_GH_APP_PRIVATE_KEY }}
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        if: github.event_name == 'release'
         with:
           ref: ${{ github.event.release.tag_name }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        if: github.event_name == 'release'
         with:
           node-version: '22'
       - run: npm install -g npm@11.5.1
-        if: github.event_name == 'release'
-      - run: npm install
-        if: github.event_name == 'release'
+      - run: npm ci
       - name: Publish to npm
-        if: github.event_name == 'release'
         env:
           IS_STABLE: ${{ contains(github.event.release.name, '[stable]') }}
         run: |
